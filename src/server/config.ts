@@ -1,11 +1,15 @@
+import { isEffort, type Effort } from "../adapter/reasoning.js";
+
 export interface ProxyConfig {
   host: string;
   port: number;
   maxBodySize: string;
   defaultModel: string;
+  defaultEffort?: Effort;
   runtime: "pool" | "oneshot";
   allowRuntimeOverride: boolean;
   codexBin: string;
+  textOnly: boolean;
   defaultTimeoutMs: number;
   turnStartTimeoutMs: number;
   initTimeoutMs: number;
@@ -41,13 +45,17 @@ type Env = Record<string, string | undefined>;
 
 export function parseConfig(env: Env = process.env): ProxyConfig {
   const defaultTimeoutMs = parsePositiveInt(env.CODEX_PROXY_TIMEOUT_MS, 120_000);
+  const defaultEffort = env.CODEX_PROXY_REASONING_EFFORT;
+  if (defaultEffort !== undefined && !isEffort(defaultEffort)) throw new Error("Invalid CODEX_PROXY_REASONING_EFFORT");
   return {
+    defaultEffort,
     host: env.CODEX_PROXY_HOST || "127.0.0.1",
     port: parsePort(env.CODEX_PROXY_PORT, 3466),
     maxBodySize: env.CODEX_PROXY_MAX_BODY || "8mb",
-    defaultModel: env.CODEX_PROXY_DEFAULT_MODEL || "gpt-5.5",
+    defaultModel: env.CODEX_PROXY_DEFAULT_MODEL || "gpt-6.2-sol",
     runtime: parseRuntime(env.CODEX_PROXY_RUNTIME, "pool"),
     allowRuntimeOverride: env.CODEX_PROXY_ALLOW_RUNTIME_OVERRIDE === "1",
+    textOnly: env.CODEX_PROXY_TEXT_ONLY !== "0",
     codexBin: env.CODEX_PROXY_CODEX_BIN || "codex",
     defaultTimeoutMs,
     turnStartTimeoutMs: parsePositiveInt(env.CODEX_PROXY_TURN_START_TIMEOUT_MS, 10_000),
@@ -56,7 +64,7 @@ export function parseConfig(env: Env = process.env): ProxyConfig {
     shutdownGraceMs: parsePositiveInt(env.CODEX_PROXY_SHUTDOWN_GRACE_MS, 10_000),
     poolMax: parsePositiveInt(env.CODEX_PROXY_POOL_MAX, 32),
     poolTtlMs: parsePositiveInt(env.CODEX_PROXY_POOL_TTL_MS, 600_000),
-    prewarmModels: parseCsv(env.CODEX_PROXY_PREWARM_MODELS, ["gpt-5.5", "gpt-5.4-mini"]),
+    prewarmModels: parseCsv(env.CODEX_PROXY_PREWARM_MODELS, [env.CODEX_PROXY_DEFAULT_MODEL || "gpt-6.2-sol"]),
     initPool: env.CODEX_PROXY_INIT_POOL !== "0",
     fallbackOnPoolFailure: env.CODEX_PROXY_FALLBACK_ON_POOL_FAILURE !== "0",
     keepaliveMs: parseNonNegativeInt(env.CODEX_PROXY_KEEPALIVE_MS, 10_000),
@@ -75,7 +83,7 @@ export function parseConfig(env: Env = process.env): ProxyConfig {
     stickyAbsoluteTtlSeconds: parseNonNegativeInt(env.CODEX_PROXY_STICKY_ABSOLUTE_TTL_SECONDS, 86_400),
     stickyMaxSessions: parsePositiveInt(env.CODEX_PROXY_STICKY_MAX_SESSIONS, parsePositiveInt(env.CODEX_PROXY_SESSION_MAX, 32)),
     stickyQueueTimeoutMs: parsePositiveInt(env.CODEX_PROXY_STICKY_QUEUE_TIMEOUT_MS, 120_000),
-    debug: env.CODEX_PROXY_DEBUG === "1" || env.DEBUG === "1" || env.DEBUG === "true",
+    debug: env.CODEX_PROXY_DEBUG === "1",
     trace: env.CODEX_PROXY_TRACE === "1" || env.CODEX_PROXY_TRACE === "true",
     stderrMaxBytes: parsePositiveInt(env.CODEX_PROXY_STDERR_MAX_BYTES, 16_384),
     cors: env.CODEX_PROXY_CORS === "1",

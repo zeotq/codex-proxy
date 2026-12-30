@@ -1,3 +1,4 @@
+import type { Effort } from "../adapter/reasoning.js";
 /**
  * OpenAI-compatible API types for chat completions and responses.
  */
@@ -26,6 +27,7 @@ export interface CodexProxyRequestExtension {
 }
 
 export interface ChatCompletionRequest {
+  reasoning_effort?: Effort;
   model?: string;
   messages: ChatMessage[];
   stream?: boolean;
@@ -166,6 +168,7 @@ export interface ResponseUsage {
 // ── Responses API ───────────────────────────────────────────────────
 
 export interface ResponseRequest {
+  reasoning?: { effort?: Effort };
   model?: string;
   input: string | ResponseInputItem[];
   stream?: boolean;

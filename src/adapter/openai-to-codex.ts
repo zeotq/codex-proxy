@@ -6,6 +6,7 @@
  * accepts.
  */
 
+import { CONFIG } from "../server/config.js";
 import type {
   ChatCompletionRequest,
   ChatMessage,
@@ -21,9 +22,9 @@ import type { UserInput, UserImageInput } from "../types/codex.js";
 
 // ── Default and known models ────────────────────────────────────────
 
-const DEFAULT_MODEL = process.env.CODEX_PROXY_DEFAULT_MODEL || "gpt-5.5";
-
 export const AVAILABLE_MODELS = [
+  "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol",
+  "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-luna",
   "gpt-5.5",
   "gpt-5.4",
   "gpt-5.4-mini",
@@ -34,7 +35,7 @@ export const AVAILABLE_MODELS = [
 
 /** Resolve model: use provided or fall back to default. */
 export function resolveModel(model?: string | null): string {
-  return model || DEFAULT_MODEL;
+  return model || CONFIG.defaultModel;
 }
 
 // ── Chat Completions → Codex ────────────────────────────────────────
@@ -108,6 +109,7 @@ export function chatRequestToOptions(
     imageUrls,
     options: {
       model,
+      effort: req.reasoning_effort ?? defaults?.effort ?? CONFIG.defaultEffort,
       instructions: systemInstruction || defaults?.instructions,
       timeoutMs: defaults?.timeoutMs,
       initTimeoutMs: defaults?.initTimeoutMs,
@@ -143,6 +145,7 @@ export function responsesRequestToOptions(
     imageUrls,
     options: {
       model,
+      effort: req.reasoning?.effort ?? defaults?.effort ?? CONFIG.defaultEffort,
       instructions: req.instructions || defaults?.instructions,
       timeoutMs: defaults?.timeoutMs,
       initTimeoutMs: defaults?.initTimeoutMs,

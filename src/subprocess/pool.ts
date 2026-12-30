@@ -129,7 +129,7 @@ export class CodexWorkerPool<T extends PoolWorker = CodexSubprocess> {
         traceError("pool.prewarm.error", err, { key, optionSet });
         recordPoolEvent("prewarm_error");
         if (CONFIG.debug) {
-          console.error("[codex-proxy] pool prewarm failed:", err instanceof Error ? err.message : err);
+          console.error("[codex-proxy] pool prewarm failed");
         }
       });
     }
@@ -215,7 +215,7 @@ export function buildPoolKey(options: CodexSubprocessOptions): string {
   const overrides = options.configOverrides
     ? Object.entries(options.configOverrides).sort(([a], [b]) => a.localeCompare(b))
     : [];
-  const fingerprint = stableHash(JSON.stringify({ instructions, overrides }));
+  const fingerprint = stableHash(JSON.stringify({ instructions, overrides, effort: options.effort }));
   return `${options.model}|cwd:${stableHash(cwd)}|inst:${fingerprint}`;
 }
 

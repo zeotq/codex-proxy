@@ -26,13 +26,14 @@
     "node": ">=20"
   },
   "dependencies": {
-    "express": "^4.21.2",
-    "uuid": "^11.0.5"
+    "express": "^4.22.3"
   },
   "devDependencies": {
-    "@types/express": "^5.0.0",
-    "@types/node": "^22.10.7",
-    "@types/uuid": "^10.0.0",
-    "typescript": "^5.7.3"
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.10.9",
+    "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "qs": "^6.16.2"
   }
 }

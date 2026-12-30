@@ -31,13 +31,13 @@ Add a provider similar to this in your OpenClaw model configuration:
     "providers": {
       "codex-proxy": {
         "baseUrl": "http://127.0.0.1:3466/v1",
-        "apiKey": "local",
+        "apiKey": "<your local proxy key>",
         "api": "openai-completions",
-        "authHeader": false,
+        "authHeader": true,
         "models": [
           {
-            "id": "gpt-5.5",
-            "name": "Codex GPT-5.5 via codex-proxy",
+            "id": "gpt-6.2-sol",
+            "name": "Codex GPT-6.2 Sol via codex-proxy",
             "api": "openai-completions",
             "reasoning": true,
             "input": ["text"],
@@ -66,8 +66,7 @@ Codex app-server token usage is mapped into OpenAI-compatible `usage` fields. Wh
 
 ## Usage guidance
 
-- Keep `authHeader: false` when possible. The local proxy does not require an API key.
-- Use `apiKey: "local"` only for clients that require a non-empty value.
+- Set the local API key and enable the Bearer authorization header.
 - Keep the proxy bound to `127.0.0.1`.
 - For browser-based localhost clients, set `CODEX_PROXY_CORS=1` only when needed. CORS is off by default.
 - Use `/health` for liveness and `/healthz/deep` only when you want to verify the Codex CLI/app-server path and quota.
@@ -77,21 +76,22 @@ Codex app-server token usage is mapped into OpenAI-compatible `usage` fields. Wh
 Check cheap liveness:
 
 ```bash
-curl -s http://127.0.0.1:3466/health
+source scripts/proxy-curl.sh
+proxy_curl -s http://127.0.0.1:3466/health
 ```
 
 Check model discovery:
 
 ```bash
-curl -s http://127.0.0.1:3466/v1/models
+proxy_curl -s http://127.0.0.1:3466/v1/models
 ```
 
 Run a live turn:
 
 ```bash
-curl -s -X POST http://127.0.0.1:3466/v1/chat/completions \
+proxy_curl -s -X POST http://127.0.0.1:3466/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"gpt-5.5","messages":[{"role":"user","content":"Reply OK only."}]}'
+  -d '{"model":"gpt-6.2-sol","messages":[{"role":"user","content":"Reply OK only."}]}'
 ```
 
 If live turns fail but `/health` works, verify `codex exec "Reply OK only."` in the same user account that runs the proxy.

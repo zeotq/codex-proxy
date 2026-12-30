@@ -3,9 +3,8 @@
  */
 
 import { Router, type Request, type Response } from "express";
-import { v4 as uuid } from "uuid";
+import { randomUUID as uuid } from "node:crypto";
 import {
-  AVAILABLE_MODELS,
   resolveModel,
   chatRequestToOptions,
   responsesRequestToOptions,
@@ -40,6 +39,8 @@ import { resolveRuntime, type RuntimeMode } from "../subprocess/runtime.js";
 import { resolveSessionOptions, type ResolvedSessionOptions } from "./sticky-options.js";
 import { startSseKeepalive, guardedWrite, createSseKeepaliveComment } from "./keepalive.js";
 import { incCounter, observeHistogram, recordFallback, recordRequest, renderMetrics, recordStickySessionMode } from "./metrics.js";
+import { getModels, type ModelEntry } from "./models.js";
+import { isEffort, EFFORTS } from "../adapter/reasoning.js";
 import { CONFIG } from "./config.js";
 import { CodexProxyError, invalidRequestError, mapErrorToHttp } from "./errors.js";
 import { NAME, VERSION } from "./version.js";
@@ -56,9 +57,9 @@ type EndpointName = "chat_completions" | "responses";
 
 const MODEL_CREATED = Math.floor(Date.now() / 1000);
 
-function buildModelList(): ModelListResponse {
-  const data: ModelObject[] = AVAILABLE_MODELS.map((id) => ({
-    id,
+function buildModelList(models: ModelEntry[]): ModelListResponse {
+  const data: ModelObject[] = models.map((entry) => ({
+    ...entry,
     object: "model" as const,
     created: MODEL_CREATED,
     owned_by: "codex-proxy",
@@ -109,7 +110,7 @@ export function createRouter(): Router {
       });
       res.json({ ok: true, status: "ok", model, latency_ms: Date.now() - started, text: result.text.slice(0, 80) });
     } catch (err) {
-      const mapped = mapErrorToHttp(err, CONFIG.debug);
+      const mapped = mapErrorToHttp(err);
       res.status(503).json({
         ok: false,
         status: "error",
@@ -129,8 +130,9 @@ export function createRouter(): Router {
   });
 
   // Models
-  const handleModels = (_req: Request, res: Response) => {
-    res.json(buildModelList());
+  const handleModels = async (_req: Request, res: Response) => {
+    const { source, models } = await getModels();
+    res.set("X-Codex-Proxy-Models-Source", source).json(buildModelList(models));
   };
   router.get("/models", handleModels);
   router.get("/v1/models", handleModels);
@@ -142,9 +144,28 @@ export function createRouter(): Router {
   router.get("/pricing", handlePricing);
   router.get("/v1/pricing", handlePricing);
 
+  router.post(["/chat/completions", "/v1/chat/completions", "/responses", "/v1/responses"], (req, res, next) => {
+    const body = req.body ?? {};
+    const chat = req.path.toLowerCase().includes("completions");
+    const effort = chat ? body.reasoning_effort : body.reasoning?.effort;
+    if (chat && Array.isArray(body.messages) && body.messages.some((m: unknown) => !m || typeof m !== "object")) {
+      res.status(400).json(invalidRequestError("Invalid message", "messages"));
+      return;
+    }
+    if (body.model != null && typeof body.model !== "string") {
+      res.status(400).json(invalidRequestError("model must be a string", "model"));
+      return;
+    }
+    if (effort != null && !isEffort(effort)) {
+      res.status(400).json(invalidRequestError("Expected one of " + EFFORTS.join(", "), chat ? "reasoning_effort" : "reasoning.effort"));
+      return;
+    }
+    next();
+  });
+
   // Chat completions
   const handleChatCompletions = async (req: Request, res: Response) => {
-    const body = req.body as ChatCompletionRequest;
+    const body = (req.body ?? {}) as ChatCompletionRequest;
     const reqStart = Date.now();
     const requestId = String(res.locals.requestId || uuid());
     trace("route.chat_completions.enter", { requestId, body, headers: req.headers });
@@ -167,6 +188,10 @@ export function createRouter(): Router {
       turnStartTimeoutMs: CONFIG.turnStartTimeoutMs,
     });
     trace("route.chat_completions.options", { requestId, prompt, imageUrls, options, stream: body.stream });
+    if (CONFIG.textOnly && imageUrls.length) {
+      res.status(400).json(invalidRequestError("Images are disabled in text-only mode"));
+      return;
+    }
     const session = resolveSessionOptions(req, CONFIG);
     trace("route.chat_completions.session", { requestId, session });
     if (session.kind === "invalid") {
@@ -285,7 +310,7 @@ export function createRouter(): Router {
       traceError("route.chat_completions.error", err, { requestId, model, runtime, status });
       incCounter("codex_proxy_errors_total", { endpoint: "chat_completions", model: label });
       if (err instanceof CodexProxyError && err.kind === "client_closed") return;
-      const mapped = mapErrorToHttp(err, CONFIG.debug);
+      const mapped = mapErrorToHttp(err);
       trace("route.chat_completions.error_mapped", { requestId, mapped, headersSent: res.headersSent, writableEnded: res.writableEnded });
       if (!res.headersSent) {
         res.status(mapped.status).json(mapped.body);
@@ -297,12 +322,13 @@ export function createRouter(): Router {
     }
   };
 
-  router.post("/chat/completions", handleChatCompletions);
-  router.post("/v1/chat/completions", handleChatCompletions);
+  router.post(["/chat/completions", "/v1/chat/completions"], (req, res, next) => {
+    handleChatCompletions(req, res).catch(next);
+  });
 
   // Responses API
   const handleResponses = async (req: Request, res: Response) => {
-    const body = req.body as ResponseRequest;
+    const body = (req.body ?? {}) as ResponseRequest;
     const reqStart = Date.now();
     const requestId = String(res.locals.requestId || uuid());
     trace("route.responses.enter", { requestId, body, headers: req.headers });
@@ -325,6 +351,10 @@ export function createRouter(): Router {
       turnStartTimeoutMs: CONFIG.turnStartTimeoutMs,
     });
     trace("route.responses.options", { requestId, prompt, imageUrls, options, stream: body.stream });
+    if (CONFIG.textOnly && imageUrls.length) {
+      res.status(400).json(invalidRequestError("Images are disabled in text-only mode"));
+      return;
+    }
     const session = resolveSessionOptions(req, CONFIG);
     trace("route.responses.session", { requestId, session });
     if (session.kind === "invalid") {
@@ -497,7 +527,7 @@ export function createRouter(): Router {
       traceError("route.responses.error", err, { requestId, model, runtime, status });
       incCounter("codex_proxy_errors_total", { endpoint: "responses", model: label });
       if (err instanceof CodexProxyError && err.kind === "client_closed") return;
-      const mapped = mapErrorToHttp(err, CONFIG.debug);
+      const mapped = mapErrorToHttp(err);
       trace("route.responses.error_mapped", { requestId, mapped, headersSent: res.headersSent, writableEnded: res.writableEnded });
       if (!res.headersSent) {
         res.status(mapped.status).json(mapped.body);
@@ -508,8 +538,9 @@ export function createRouter(): Router {
     }
   };
 
-  router.post("/responses", handleResponses);
-  router.post("/v1/responses", handleResponses);
+  router.post(["/responses", "/v1/responses"], (req, res, next) => {
+    handleResponses(req, res).catch(next);
+  });
 
   return router;
 }

@@ -1,6 +1,8 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import { createServer, type Server } from "node:http";
-import { v4 as uuid } from "uuid";
+import { randomUUID as uuid } from "node:crypto";
+import { requireApiKey } from "./auth.js";
+import { verifyIsolation } from "../subprocess/isolation.js";
 import { CONFIG, parseConfig } from "./config.js";
 import { createRouter } from "./routes.js";
 import { invalidRequestError } from "./errors.js";
@@ -35,33 +37,15 @@ export function createApp(options: Pick<ServerOptions, "maxBodySize"> = {}): Exp
       next();
     });
   }
+  app.use(requireApiKey());
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestId = req.header("x-request-id") || uuid().replace(/-/g, "").slice(0, 24);
     res.locals.requestId = requestId;
     res.setHeader("X-Request-Id", requestId);
     const started = Date.now();
-    trace("http.request.start", {
-      requestId,
-      method: req.method,
-      path: req.path,
-      originalUrl: req.originalUrl,
-      query: req.query,
-      headers: req.headers,
-      ip: req.ip,
-    });
+    trace("http.request.start");
     res.on("finish", () => {
-      trace("http.request.finish", {
-        requestId,
-        method: req.method,
-        path: req.path,
-        originalUrl: req.originalUrl,
-        statusCode: res.statusCode,
-        durationMs: Date.now() - started,
-        responseHeaders: res.getHeaders(),
-      });
-      if (CONFIG.debug) {
-        console.error(`[codex-proxy] req_id=${requestId} method=${req.method} path=${req.path} status=${res.statusCode} duration_ms=${Date.now() - started}`);
-      }
+      trace("http.request.finish", { statusCode: res.statusCode, durationMs: Date.now() - started });
     });
     next();
   });
@@ -72,6 +56,12 @@ export function createApp(options: Pick<ServerOptions, "maxBodySize"> = {}): Exp
     body.error.code = "not_found";
     res.status(404).json(body);
   });
+  // Never pass parser errors (which may contain request text) to the default Express handler.
+  app.use((err: { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) { res.end(); return; }
+    const status = err.status === 413 ? 413 : err.status === 400 ? 400 : 500;
+    res.status(status).json(invalidRequestError(status === 413 ? "Body too large" : "Request failed"));
+  });
   return app;
 }
 
@@ -81,6 +71,7 @@ export async function startServer(options: ServerOptions = {}) {
   const port = options.port ?? cfg.port;
   const app = createApp(options);
 
+  await verifyIsolation();
   trace("server.start.request", { host, port, options, config: cfg });
   return new Promise<{ app: Express; server: Server; host: string; port: number }>((resolve, reject) => {
     const server = createServer(app);

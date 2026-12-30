@@ -40,7 +40,7 @@ export function invalidRequestError(message: string, param?: string): HttpErrorB
   };
 }
 
-export function mapErrorToHttp(err: unknown, includeDebugDetail = false): { status: number; body: HttpErrorBody } {
+export function mapErrorToHttp(err: unknown): { status: number; body: HttpErrorBody } {
   const proxyError = normalizeError(err);
   const base = mapKind(proxyError.kind);
   const body: HttpErrorBody = {
@@ -50,10 +50,6 @@ export function mapErrorToHttp(err: unknown, includeDebugDetail = false): { stat
       code: base.code,
     },
   };
-
-  if (includeDebugDetail && proxyError.detail) {
-    body.error.detail = proxyError.detail;
-  }
 
   return { status: base.status, body };
 }

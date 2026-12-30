@@ -52,10 +52,33 @@ codex exec "Reply OK only."
 
 ## Install and run
 
+### Windows
+
+With Node.js 20+ and a signed-in Codex desktop app, run `.\start.cmd` from PowerShell.
+It installs locked dependencies on first use and after lockfile changes, builds the server,
+prefers the desktop Codex binary, and starts on loopback in text-only mode with low reasoning.
+Set `CODEX_PROXY_CODEX_BIN` to an absolute path if automatic detection fails.
+
+### Authentication (breaking change)
+
+All endpoints, including health, metrics and models, require `Authorization: Bearer <key>`.
+On first start the standalone server creates a random 256-bit key outside the repo.
+Use the contents of `~/.codex-proxy/api-key` (Windows: `%USERPROFILE%\.codex-proxy\api-key`)
+in the client's API key field. Paste the raw value without the Bearer prefix.
+To rotate it, stop the proxy, move the file to a private backup, restart and update clients.
+Alternatively set `CODEX_PROXY_API_KEY` to your own random 32–256 character printable ASCII
+token without whitespace. Never use your Codex credentials here. Embedders must set the variable.
+
+For a text client such as an NPC dialogue mod, enter `http://127.0.0.1:3466/v1` and
+`gpt-6.2-sol`. The client must send requests from the same computer. Only give the
+key to trusted clients. Anyone with it can spend your Codex allowance.
+
+### Unix and manual setup
+
 ```bash
 git clone https://github.com/mehdic/codex-proxy.git
 cd codex-proxy
-npm install
+npm ci --ignore-scripts
 npm run build
 npm start
 ```
@@ -90,14 +113,14 @@ Per-request runtime override is ignored unless explicitly enabled:
 
 ```bash
 CODEX_PROXY_ALLOW_RUNTIME_OVERRIDE=1 npm start
-curl -H 'X-Codex-Proxy-Runtime: oneshot' ...
+proxy_curl -H 'X-Codex-Proxy-Runtime: oneshot' ...
 ```
 
 Pool controls:
 
 - `CODEX_PROXY_POOL_MAX` default `32`: maximum live app-server workers.
 - `CODEX_PROXY_POOL_TTL_MS` default `600000`: idle worker TTL.
-- `CODEX_PROXY_PREWARM_MODELS` default `gpt-5.5,gpt-5.4-mini`: models to prewarm at startup.
+- `CODEX_PROXY_PREWARM_MODELS` default `gpt-6.2-sol`: models to prewarm at startup.
 - `CODEX_PROXY_INIT_POOL=0`: disables startup prewarm.
 - `CODEX_PROXY_FALLBACK_ON_POOL_FAILURE=0`: disables retrying eligible pool transport failures with one-shot before any HTTP response is committed.
 
@@ -195,16 +218,28 @@ If Codex does not report usage, the proxy falls back to a conservative local tok
 
 ## Models
 
-The proxy passes model names to Codex app-server. Current default is `gpt-5.5`.
+The proxy queries Codex `model/list` on demand, follows pagination, and caches visible
+models for five minutes. Check the `X-Codex-Proxy-Models-Source` response header.
+`codex` indicates a successful discovery. On failure, `stale` serves the last good
+list and `fallback` uses bundled IDs. The proxy retries after 30 seconds. A listed
+model may still require an eligible account. Explicit model IDs pass through unchanged.
 
-Advertised models:
+The default is `gpt-6.2-sol`. Fallback IDs include `gpt-6.3-astra`, `gpt-6.2-astra`,
+`gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`,
+`gpt-6-luna`, `gpt-5.6-luna` and the previous 5.x IDs.
 
-- `gpt-5.5`
-- `gpt-5.4`
-- `gpt-5.4-mini`
-- `gpt-5.3-codex`
-- `gpt-5.3-codex-spark`
-- `gpt-5.2`
+Set `"reasoning_effort": "low"` on Chat Completions or `"reasoning": {"effort":"high"}`
+on Responses. The proxy sends the value as `turn/start.effort`. For clients without
+this setting, use `CODEX_PROXY_REASONING_EFFORT`. Check the optional
+`supported_reasoning_efforts` field on each discovered model. Codex determines availability.
+
+```bash
+source scripts/proxy-curl.sh
+proxy_curl -fsS http://127.0.0.1:3466/v1/models
+proxy_curl -fsS http://127.0.0.1:3466/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gpt-6.2-sol","reasoning_effort":"low","messages":[{"role":"user","content":"Greet the traveler as a blacksmith."}]}'
+```
 
 ## OpenClaw example
 
@@ -214,13 +249,13 @@ Advertised models:
     "providers": {
       "codex-proxy": {
         "baseUrl": "http://127.0.0.1:3466/v1",
-        "apiKey": "local",
+        "apiKey": "<your local proxy key>",
         "api": "openai-completions",
-        "authHeader": false,
+        "authHeader": true,
         "models": [
           {
-            "id": "gpt-5.5",
-            "name": "Codex GPT-5.5 via codex-proxy",
+            "id": "gpt-6.2-sol",
+            "name": "Codex GPT-6.2 Sol via codex-proxy",
             "api": "openai-completions",
             "reasoning": true,
             "input": ["text"],
@@ -244,12 +279,12 @@ More detail: [docs/openclaw.md](docs/openclaw.md).
 | `CODEX_PROXY_PORT` | `3466` | HTTP port |
 | `CODEX_PROXY_HOST` | `127.0.0.1` | HTTP bind host. Keep localhost unless you really know what you are doing. |
 | `CODEX_PROXY_MAX_BODY` | `8mb` | JSON body limit |
-| `CODEX_PROXY_DEFAULT_MODEL` | `gpt-5.5` | Default model when client omits one |
+| `CODEX_PROXY_DEFAULT_MODEL` | `gpt-6.2-sol` | Default model when client omits one |
 | `CODEX_PROXY_RUNTIME` | `pool` | `pool` or `oneshot` app-server runtime |
 | `CODEX_PROXY_ALLOW_RUNTIME_OVERRIDE` | unset | Set `1` to honor `X-Codex-Proxy-Runtime` |
 | `CODEX_PROXY_POOL_MAX` | `32` | Maximum live pooled app-server workers |
 | `CODEX_PROXY_POOL_TTL_MS` | `600000` | Idle worker TTL |
-| `CODEX_PROXY_PREWARM_MODELS` | `gpt-5.5,gpt-5.4-mini` | Comma-separated startup prewarm models |
+| `CODEX_PROXY_PREWARM_MODELS` | `gpt-6.2-sol` | Comma-separated startup prewarm models |
 | `CODEX_PROXY_INIT_POOL` | enabled | Set `0` to disable startup prewarm |
 | `CODEX_PROXY_FALLBACK_ON_POOL_FAILURE` | enabled | Set `0` to disable pool-to-oneshot retry before response commit |
 | `CODEX_PROXY_KEEPALIVE_MS` | `10000` | SSE comment keepalive interval; `0` disables |
@@ -272,11 +307,16 @@ More detail: [docs/openclaw.md](docs/openclaw.md).
 | `CODEX_PROXY_CORS` | unset | Set `1` to allow localhost browser origins |
 | `CODEX_PROXY_SANDBOX` | `read-only` | Codex app-server thread sandbox: `read-only`, `workspace-write`, or `danger-full-access` |
 | `CODEX_PROXY_APPROVAL_POLICY` | `never` | Codex app-server approval policy: `never`, `on-request`, `on-failure`, or `untrusted` |
-| `DEBUG` | unset | Logs app-server stderr snippets for debugging |
+| CODEX_PROXY_DEBUG / CODEX_PROXY_TRACE | off | Log static event names and allowlisted counters only |
+| CODEX_PROXY_API_KEY | local key file | Required Bearer credential |
+| CODEX_PROXY_TEXT_ONLY | 1 | Isolate text requests from native tools and the working tree |
+| CODEX_PROXY_REASONING_EFFORT | unset | Default effort for both APIs (low in start.cmd) |
 
 ### Codex app-server sandbox / approval
 
-Codex Proxy starts Codex app-server threads with explicit sandbox and approval settings. Defaults are intentionally conservative:
+Text-only mode requires a recent CLI advertising isolatedDynamicTools and environments. Startup fails if these fields are missing. Each worker uses a temporary directory. Threads have no inherited tools, MCP, plugins or environment access. Images are disabled. The official CLI still needs its authentication and configuration files. Client-side tools remain the responsibility of the calling app.
+
+For trusted local agent workflows only, set CODEX_PROXY_TEXT_ONLY=0 to restore native Codex capabilities and enable the following settings. Defaults are intentionally conservative:
 
 ```bash
 CODEX_PROXY_SANDBOX=read-only
@@ -319,12 +359,12 @@ That affects Codex-native tool execution inside the Codex app-server session. It
 - Uses a fresh ephemeral Codex thread per request unless sticky sessions are explicitly enabled and requested with `X-Codex-Proxy-Session-Key` or legacy `X-Codex-Proxy-Session`.
 - Requests default to conservative app-server parameters (`approvalPolicy: never`, `sandbox: read-only`) where supported. These are configurable via `CODEX_PROXY_APPROVAL_POLICY` and `CODEX_PROXY_SANDBOX` for trusted deployments that need more capability.
 
-Important caveat: Codex is an agent, not merely a text model. Keep this service private and localhost-only unless you add your own authentication, authorization, and sandbox policy review.
+Keep the service on loopback. Local HTTP does not encrypt bearer credentials. Protect the key file and keep client logs private.
 
 ## Development
 
 ```bash
-npm install
+npm ci --ignore-scripts
 npm run build
 npm test
 ```

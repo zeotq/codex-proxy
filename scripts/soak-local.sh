@@ -20,15 +20,16 @@
 #
 # Environment:
 #   CODEX_PROXY_BASE_URL   default http://127.0.0.1:${CODEX_PROXY_PORT:-3466}
-#   SOAK_MODEL             model to use (default from CODEX_PROXY_DEFAULT_MODEL or gpt-5.5)
+#   SOAK_MODEL             model to use (default from CODEX_PROXY_DEFAULT_MODEL or gpt-6.2-sol)
 #   SOAK_PARALLEL          parallel request count (default 4)
 #   SOAK_ROUNDS            rounds for the parallel probe (default 2)
 #   SOAK_SESSION_TURNS     turns per session in session probe (default 3)
 #   SOAK_ABORT_COUNT       streaming aborts to fire (default 3)
 set -euo pipefail
+source "$(dirname "$0")/proxy-curl.sh"
 
 BASE_URL="${CODEX_PROXY_BASE_URL:-http://127.0.0.1:${CODEX_PROXY_PORT:-3466}}"
-MODEL="${SOAK_MODEL:-${CODEX_PROXY_DEFAULT_MODEL:-gpt-5.5}}"
+MODEL="${SOAK_MODEL:-${CODEX_PROXY_DEFAULT_MODEL:-gpt-6.2-sol}}"
 PARALLEL="${SOAK_PARALLEL:-4}"
 ROUNDS="${SOAK_ROUNDS:-2}"
 SESSION_TURNS="${SOAK_SESSION_TURNS:-3}"
@@ -57,7 +58,7 @@ skip() { SKIP=$((SKIP + 1)); echo "  - $1 (skipped)"; }
 
 post_chat() {
   local body="$1"
-  curl -fsS --max-time 180 \
+  proxy_curl -fsS --max-time 180 \
     -H 'Content-Type: application/json' \
     -X POST "${BASE_URL}/v1/chat/completions" \
     -d "$body" 2>/dev/null
@@ -66,7 +67,7 @@ post_chat() {
 post_stream() {
   local body="$1"
   local out="$2"
-  curl -fsS -N --max-time 180 \
+  proxy_curl -fsS -N --max-time 180 \
     -H 'Content-Type: application/json' \
     -X POST "${BASE_URL}/v1/chat/completions" \
     -d "$body" >"$out" 2>/dev/null
@@ -74,7 +75,7 @@ post_stream() {
 
 fetch_metric() {
   local name="$1"
-  curl -fsS "${BASE_URL}/metrics" 2>/dev/null | grep "^${name}" || true
+  proxy_curl -fsS "${BASE_URL}/metrics" 2>/dev/null | grep "^${name}" || true
 }
 
 metric_value() {
@@ -85,7 +86,7 @@ metric_value() {
 }
 
 check_proxy_up() {
-  if ! curl -fsS --max-time 5 "${BASE_URL}/health" >/dev/null 2>&1; then
+  if ! proxy_curl -fsS --max-time 5 "${BASE_URL}/health" >/dev/null 2>&1; then
     echo "soak: proxy not reachable at ${BASE_URL}/health — is it running?" >&2
     exit 1
   fi
@@ -157,7 +158,7 @@ probe_abort() {
   for i in $(seq 1 "$ABORT_COUNT"); do
     local out="${TMPDIR_SOAK}/abort-${i}.txt"
     # Start a streaming request, kill it after receiving some data
-    curl -sS -N --max-time 180 \
+    proxy_curl -sS -N --max-time 180 \
       -H 'Content-Type: application/json' \
       -X POST "${BASE_URL}/v1/chat/completions" \
       -d "$msg" >"$out" 2>/dev/null &
@@ -186,7 +187,7 @@ probe_abort() {
   done
 
   # After aborts, proxy should still be healthy
-  if curl -fsS --max-time 5 "${BASE_URL}/health" >/dev/null 2>&1; then
+  if proxy_curl -fsS --max-time 5 "${BASE_URL}/health" >/dev/null 2>&1; then
     ok "proxy healthy after abort barrage"
   else
     fail "proxy unhealthy after abort barrage"
@@ -218,7 +219,7 @@ probe_session() {
   local msg='{"model":"'"${MODEL}"'","messages":[{"role":"user","content":"Reply OK."}]}'
   local probe_out="${TMPDIR_SOAK}/session-probe.json"
   local http_code
-  http_code="$(curl -sS -o "$probe_out" -w '%{http_code}' --max-time 60 \
+  http_code="$(proxy_curl -sS -o "$probe_out" -w '%{http_code}' --max-time 60 \
     -H 'Content-Type: application/json' \
     -H "X-Codex-Proxy-Session: ${session_id}" \
     -X POST "${BASE_URL}/v1/chat/completions" \
@@ -267,7 +268,7 @@ probe_session() {
 post_chat_session() {
   local sid="$1"
   local body="$2"
-  curl -fsS --max-time 180 \
+  proxy_curl -fsS --max-time 180 \
     -H 'Content-Type: application/json' \
     -H "X-Codex-Proxy-Session: ${sid}" \
     -X POST "${BASE_URL}/v1/chat/completions" \
@@ -315,7 +316,7 @@ probe_ttl() {
   # session LRU/TTL eviction.
   local session_probe_out="${TMPDIR_SOAK}/ttl-session-probe.json"
   local sess_http
-  sess_http="$(curl -sS -o "$session_probe_out" -w '%{http_code}' --max-time 60 \
+  sess_http="$(proxy_curl -sS -o "$session_probe_out" -w '%{http_code}' --max-time 60 \
     -H 'Content-Type: application/json' \
     -H 'X-Codex-Proxy-Session: ttl-probe-0' \
     -X POST "${BASE_URL}/v1/chat/completions" \

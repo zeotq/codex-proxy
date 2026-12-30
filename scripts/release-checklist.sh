@@ -4,6 +4,7 @@
 # Live smoke tests (requiring a running proxy) are opt-in via --live.
 # Safe: does not modify state, push, or handle Codex OAuth.
 set -euo pipefail
+source "$(dirname "$0")/proxy-curl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -79,34 +80,34 @@ echo ""
 if $LIVE; then
   echo "5. Live smoke tests (--live)"
 
-  if curl -fsS "$BASE_URL/health" >/dev/null 2>&1; then
+  if proxy_curl -fsS "$BASE_URL/health" >/dev/null 2>&1; then
     pass "GET /health"
   else
     fail "GET /health — proxy not reachable at $BASE_URL"
   fi
 
-  if curl -fsS "$BASE_URL/version" >/dev/null 2>&1; then
+  if proxy_curl -fsS "$BASE_URL/version" >/dev/null 2>&1; then
     pass "GET /version"
   else
     fail "GET /version"
   fi
 
-  if curl -fsS "$BASE_URL/v1/models" >/dev/null 2>&1; then
+  if proxy_curl -fsS "$BASE_URL/v1/models" >/dev/null 2>&1; then
     pass "GET /v1/models"
   else
     fail "GET /v1/models"
   fi
 
-  if curl -fsS "$BASE_URL/metrics" >/dev/null 2>&1; then
+  if proxy_curl -fsS "$BASE_URL/metrics" >/dev/null 2>&1; then
     pass "GET /metrics"
   else
     fail "GET /metrics"
   fi
 
   # Non-streaming chat
-  CHAT_RESP=$(curl -fsS -X POST "$BASE_URL/v1/chat/completions" \
+  CHAT_RESP=$(proxy_curl -fsS -X POST "$BASE_URL/v1/chat/completions" \
     -H 'Content-Type: application/json' \
-    -d '{"model":"gpt-5.5","messages":[{"role":"user","content":"Reply OK only."}]}' 2>&1) || true
+    -d '{"model":"gpt-6.2-sol","messages":[{"role":"user","content":"Reply OK only."}]}' 2>&1) || true
   if echo "$CHAT_RESP" | grep -q '"choices"'; then
     pass "POST /v1/chat/completions (non-streaming)"
   else
@@ -114,9 +115,9 @@ if $LIVE; then
   fi
 
   # Streaming chat
-  STREAM_RESP=$(curl -fsS -N -X POST "$BASE_URL/v1/chat/completions" \
+  STREAM_RESP=$(proxy_curl -fsS -N -X POST "$BASE_URL/v1/chat/completions" \
     -H 'Content-Type: application/json' \
-    -d '{"model":"gpt-5.5","stream":true,"messages":[{"role":"user","content":"Reply HI only."}]}' 2>&1) || true
+    -d '{"model":"gpt-6.2-sol","stream":true,"messages":[{"role":"user","content":"Reply HI only."}]}' 2>&1) || true
   if echo "$STREAM_RESP" | grep -Fq 'data: [DONE]'; then
     pass "POST /v1/chat/completions (streaming)"
   else
@@ -124,10 +125,10 @@ if $LIVE; then
   fi
 
   # Tool bridge edge test: send tools and verify no execution happens
-  TOOL_RESP=$(curl -fsS -X POST "$BASE_URL/v1/chat/completions" \
+  TOOL_RESP=$(proxy_curl -fsS -X POST "$BASE_URL/v1/chat/completions" \
     -H 'Content-Type: application/json' \
     -d '{
-      "model":"gpt-5.5",
+      "model":"gpt-6.2-sol",
       "messages":[{"role":"user","content":"What workflows are available? Use the tool."}],
       "tools":[{"type":"function","function":{"name":"n8n__list_workflows","description":"List n8n workflows","parameters":{"type":"object"}}}]
     }' 2>&1) || true

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { loadLocalKey } from "./auth.js";
 import { startServer, stopServer } from "./index.js";
 import { CONFIG, parseConfig } from "./config.js";
 
@@ -10,6 +11,11 @@ if (cliPort !== undefined && (!Number.isInteger(cliPort) || cliPort <= 0 || cliP
 }
 
 try {
+  if (process.env.CODEX_PROXY_API_KEY === undefined) {
+    const { file, key } = loadLocalKey();
+    process.env.CODEX_PROXY_API_KEY = key;
+    console.log("Local API key file (keep private): " + file);
+  }
   const { host, port } = await startServer({ port: cliPort });
   console.log(`codex-proxy listening on http://${host}:${port}`);
   console.log(`health: http://${host}:${port}/health`);
