@@ -77,7 +77,7 @@ function fixture(t: TestContext) {
   return { request, dashboard, file };
 }
 
-test("only the three public UI files load without a key and enforce browser isolation", async t => {
+test("public UI files contain no key and enforce browser isolation", async t => {
   const { request } = fixture(t);
   for (const url of ["/", "/ui.js", "/logs.js", "/ui.css"]) {
     const r = await request(url, { token: "" });
@@ -85,7 +85,8 @@ test("only the three public UI files load without a key and enforce browser isol
     assert.match(r.headers, /Content-Security-Policy: .*frame-ancestors 'none'/i);
     assert.match(r.headers, /Cache-Control: no-store/i);
     assert.ok(!r.text.includes(key));
-    assert.doesNotMatch(r.text, /localStorage|sessionStorage|innerHTML/);
+    assert.doesNotMatch(r.text, /sessionStorage|innerHTML/);
+    if (url !== "/ui.js") assert.doesNotMatch(r.text, /localStorage/);
     if (url === "/") assert.match(r.text, /Настройки модели/);
   }
   for (const url of ["/README.md", "/admin/status", "/admin/settings", "/admin/test", "/admin/models/refresh"]) {

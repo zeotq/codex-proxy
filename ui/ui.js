@@ -23,6 +23,12 @@ let models = [];
 let source;
 let busy = false;
 let revision = 0;
+const storageKey = "codex-proxy.api-key";
+
+function forgetKey() {
+  key = "";
+  try { localStorage.removeItem(storageKey); } catch { /* Storage is disabled. */ }
+}
 
 function show(id, text, tone = "") {
   $(id).textContent = text;
@@ -44,7 +50,7 @@ async function api(path, body, format = "json") {
     throw new Error("Нет ответа от прокси. Проверьте, запущен ли он.");
   }
   if (response.status === 401) {
-    key = "";
+    forgetKey();
     if (!$("dashboard").hidden) location.reload();
     throw new Error("Проверьте ключ API.");
   }
@@ -167,18 +173,26 @@ function loadModels(force) {
   });
 }
 
-$("login").onsubmit = async event => {
-  event.preventDefault();
+async function login(token, automatic = false) {
   $("enter").disabled = true;
-  key = $("key").value.trim();
+  key = token;
   $("key").value = "";
   try {
     status = (await api("/admin/status")).data;
   } catch (error) {
     key = "";
+    $("login").hidden = false;
     $("enter").disabled = false;
     show("loginMessage", error.message, "error");
     return;
+  }
+  if (!automatic) {
+    try {
+      if ($("remember").checked) localStorage.setItem(storageKey, key);
+      else localStorage.removeItem(storageKey);
+    } catch {
+      $("logout").title = "Браузер запретил сохранение ключа";
+    }
   }
   $("login").hidden = true;
   $("dashboard").hidden = $("logout").hidden = false;
@@ -187,9 +201,17 @@ $("login").onsubmit = async event => {
   setInterval(() => { if (!document.hidden) poll(); }, 5000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
   await loadModels(false);
+}
+
+$("login").onsubmit = event => {
+  event.preventDefault();
+  return login($("key").value.trim());
 };
 
-$("logout").onclick = () => { key = ""; location.reload(); };
+$("logout").onclick = () => { forgetKey(); location.reload(); };
+window.addEventListener("storage", event => {
+  if ((event.key === storageKey || event.key === null) && !event.newValue && key) location.reload();
+});
 $("refresh").onclick = () => loadModels(true);
 $("model").onchange = () => { show("message", ""); selectEffort(selection().effort); };
 $("effort").onchange = () => { show("message", ""); controls(); };
@@ -210,3 +232,13 @@ $("copy").onclick = async () => {
   }
   setTimeout(() => show("copy", "Копировать"), 1800);
 };
+
+try {
+  key = localStorage.getItem(storageKey) || "";
+} catch {
+  $("remember").checked = false;
+  $("remember").disabled = true;
+  show("loginMessage", "Браузер запретил сохранение. Ключ будет доступен только в этой вкладке.");
+}
+if (key) void login(key, true);
+else $("login").hidden = false;

@@ -31,6 +31,7 @@ h2 { font-size: 18px; letter-spacing: -.35px; font-weight: 600 }
 #login { max-width: 436px; margin: min(13vh, 110px) auto; padding: clamp(22px, 4vw, 36px) }
 #login p { margin: 12px 0 24px; color: var(--muted) }
 #enter { width: 100%; margin: 16px 0 }
+#login .filter { margin-top: 14px }
 #loginMessage, small, .small, .filter { font-size: 13px; color: var(--muted) }
 small { display: block; margin-top: 5px }
 code { font: 14px/1.5 Consolas, monospace; overflow-wrap: anywhere; color: var(--text) }

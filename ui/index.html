@@ -22,13 +22,14 @@
     </div>
   </header>
   <main class="wrap">
-    <form id="login" class="panel" autocomplete="off">
+    <form id="login" class="panel" autocomplete="off" hidden>
       <h1>Локальная панель</h1>
       <p>Введите ключ прокси из файла <code>~/.codex-proxy/api-key</code> или переменной <code>CODEX_PROXY_API_KEY</code>.</p>
       <label for="key">Ключ API</label>
       <input id="key" type="password" required autocomplete="off" spellcheck="false" placeholder="Без префикса Bearer">
+      <label class="filter"><input type="checkbox" id="remember" checked> Запомнить ключ в этом браузере</label>
       <button id="enter" class="primary">Подключиться</button>
-      <div id="loginMessage" role="status">Ключ хранится в памяти вкладки до перезагрузки страницы или выхода.</div>
+      <div id="loginMessage" role="status">На общем компьютере снимите галочку. Кнопка «Выйти» удалит сохранённый ключ.</div>
     </form>
     <noscript>Для работы панели включите JavaScript.</noscript>
     <div id="dashboard" hidden>
