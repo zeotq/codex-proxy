@@ -26,6 +26,7 @@ v0.4.8 local proxy. Working locally with:
 - non-streaming and streaming `/v1/chat/completions`
 - improved `/v1/responses` compatibility for string input, message arrays, mixed content parts, function-call/function-call-output inputs, reasoning/summary/item-reference inputs, and SDK-friendly streaming event aliases
 - `/v1/models`, `/health`, `/healthz/deep`, `/version`, `/metrics`, `/pricing`
+- Russian-language local dashboard with live defaults, model checks and a bounded request history
 - app-server stdio transport over the official `codex app-server`
 - pooled persistent `codex app-server` workers with one ephemeral thread per request by default
 - opt-in, TTL/LRU-limited sticky Codex session/thread pooling via `CODEX_PROXY_STICKY_SESSIONS=1` + `X-Codex-Proxy-Session-Key` or legacy `CODEX_PROXY_SESSIONS=1` + `X-Codex-Proxy-Session`
@@ -59,9 +60,29 @@ It installs locked dependencies on first use and after lockfile changes, builds 
 prefers the desktop Codex binary, and starts on loopback in text-only mode with low reasoning.
 Set `CODEX_PROXY_CODEX_BIN` to an absolute path if automatic detection fails.
 
+### Локальная панель управления
+
+1. Запустите `.\start.cmd` из корня проекта в PowerShell. При ручной установке подойдут `npm run build` и `npm start`.
+2. Откройте [http://127.0.0.1:3466/](http://127.0.0.1:3466/). Если порт переопределён, используйте адрес из консоли.
+3. Введите локальный ключ прокси без префикса `Bearer`. В Windows его можно скопировать в буфер командой ниже. Если задана `CODEX_PROXY_API_KEY`, используйте её значение. Не вводите токен учётной записи Codex.
+
+```powershell
+(Get-Content -Raw "$HOME\.codex-proxy\api-key").Trim() | Set-Clipboard
+```
+
+Панель хранит ключ только в памяти вкладки до выхода или перезагрузки. После вставки очистите буфер обмена. HTML, CSS и JavaScript обслуживает сам прокси из каталога `ui/` рядом с `dist/`. Отдельный сервер и сборка фронтенда не нужны.
+
+- **Обзор** обновляется каждые пять секунд, пока вкладка видима. Статус Codex отражает результат и время последнего обращения к каталогу или генерации. Получение каталога само по себе не подтверждает доступ к конкретной модели. Опрос статуса не запускает генерации.
+- **Обновить список** принудительно запрашивает `model/list`. Если Codex недоступен, панель показывает последний успешный ответ или встроенный список. Если поддерживаемые уровни неизвестны, доступны все уровни, которые понимает прокси.
+- **Проверить модель** запускает один короткий запрос с выбранными параметрами без сохранения. Он расходует лимит Codex. Режим **Авто** оставляет выбор уровня за Codex.
+- **Сохранить** записывает только модель и уровень рассуждения в `~/.codex-proxy/settings.json`. Изменения действуют со следующего запроса. Для каждого поля приоритет следующий — явное значение в запросе, затем сохранённая настройка, затем параметры запуска. В Chat Completions используйте `model` и `reasoning_effort`, в Responses — `model` и `reasoning.effort`. Чтобы вернуться к параметрам запуска, остановите прокси, переименуйте файл настроек и запустите прокси снова.
+- **Последние запросы** показывает до 30 записей в памяти процесса. Счётчики включают авторизованные запросы Chat Completions, Responses и проверки из панели. Опрос состояния и загрузка моделей в них не входят. Неизвестные идентификаторы моделей отображаются как «Вне списка». Тексты, заголовки и исходные сообщения ошибок в журнале не сохраняются. После перезапуска статистика сбрасывается.
+
 ### Authentication (breaking change)
 
-All endpoints, including health, metrics and models, require `Authorization: Bearer <key>`.
+All API endpoints, including management, health, metrics and models, require `Authorization: Bearer <key>`.
+Only the static login shell (`/`, `/ui.css`, `/ui.js`) loads without a key. The dashboard and
+management routes reject foreign browser origins even when local API CORS is enabled.
 On first start the standalone server creates a random 256-bit key outside the repo.
 Use the contents of `~/.codex-proxy/api-key` (Windows: `%USERPROFILE%\.codex-proxy\api-key`)
 in the client's API key field. Paste the raw value without the Bearer prefix.
@@ -194,6 +215,11 @@ The smoke script uses localhost only and checks `/health`, `/v1/models`, one non
 
 | Endpoint | Method | Description |
 |---|---:|---|
+| `/` | GET | Local dashboard (static shell, no embedded credential) |
+| `/admin/status` | GET | Defaults, last Codex result, counters and recent requests |
+| `/admin/models/refresh` | POST | Force a refresh of the shared model catalog |
+| `/admin/settings` | POST | Persist and activate defaults, e.g. `{"model":"gpt-6.2-sol","effort":"low"}` |
+| `/admin/test` | POST | Check a selection with the same JSON shape as settings. Use `null` for automatic effort |
 | `/health` | GET | Cheap liveness probe with version and uptime |
 | `/version` | GET | Package name and runtime version |
 | `/healthz/deep` | GET | Starts Codex and runs a tiny turn with `CODEX_PROXY_HEALTH_MODEL` or the default model |
@@ -277,7 +303,7 @@ More detail: [docs/openclaw.md](docs/openclaw.md).
 | Variable | Default | Effect |
 |---|---:|---|
 | `CODEX_PROXY_PORT` | `3466` | HTTP port |
-| `CODEX_PROXY_HOST` | `127.0.0.1` | HTTP bind host. Keep localhost unless you really know what you are doing. |
+| `CODEX_PROXY_HOST` | `127.0.0.1` | Loopback only. Accepts `127.0.0.1`, `localhost` (IPv4) or `::1`. Windows launcher forces IPv4 loopback. |
 | `CODEX_PROXY_MAX_BODY` | `8mb` | JSON body limit |
 | `CODEX_PROXY_DEFAULT_MODEL` | `gpt-6.2-sol` | Default model when client omits one |
 | `CODEX_PROXY_RUNTIME` | `pool` | `pool` or `oneshot` app-server runtime |
@@ -353,7 +379,7 @@ That affects Codex-native tool execution inside the Codex app-server session. It
 
 ## Security model
 
-- Binds to localhost by default.
+- Binds only to loopback. Non-local bind addresses are rejected at startup.
 - Does **not** read, store, print, or copy Codex OAuth tokens.
 - Delegates auth/session refresh to the official Codex CLI/app-server.
 - Uses a fresh ephemeral Codex thread per request unless sticky sessions are explicitly enabled and requested with `X-Codex-Proxy-Session-Key` or legacy `X-Codex-Proxy-Session`.

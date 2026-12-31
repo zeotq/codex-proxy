@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Codex Proxy · Локальная панель</title>
+  <link rel="stylesheet" href="/ui.css">
+  <script type="module" src="/ui.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap row">
+      <div class="brand">
+        <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="currentColor"/>
+          <path d="m8 10 6 6-6 6m8 0h8" stroke="#101518" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        Codex Proxy <span id="version"></span>
+      </div>
+      <button id="logout" class="plain" hidden>Выйти</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <form id="login" class="panel" autocomplete="off">
+      <h1>Локальная панель</h1>
+      <p>Введите ключ прокси из файла <code>~/.codex-proxy/api-key</code> или переменной <code>CODEX_PROXY_API_KEY</code>.</p>
+      <label for="key">Ключ API</label>
+      <input id="key" type="password" required autocomplete="off" spellcheck="false" placeholder="Без префикса Bearer">
+      <button id="enter" class="primary">Подключиться</button>
+      <div id="loginMessage" role="status">Ключ хранится в памяти вкладки до перезагрузки страницы или выхода.</div>
+    </form>
+    <noscript>Для работы панели включите JavaScript.</noscript>
+    <div id="dashboard" hidden>
+      <div class="row heading">
+        <h1>Обзор</h1>
+        <span id="updated" class="small"></span>
+      </div>
+      <div class="panel stats">
+        <div><span>Запросы</span><strong id="requests">0</strong><small>С момента запуска</small></div>
+        <div><span>Ошибки</span><strong id="errors">0</strong><small id="rate"></small></div>
+        <div><span>Всего токенов</span><strong id="tokens">0</strong><small id="estimated"></small></div>
+        <div><span>Вход / выход</span><strong id="split">0 / 0</strong><small>Токены</small></div>
+      </div>
+      <div class="columns">
+        <section class="panel">
+          <h2>Подключение</h2>
+          <dl>
+            <div><dt>Прокси</dt><dd id="proxy" class="state"></dd></div>
+            <div><dt>Codex</dt><dd><span id="codex" class="state"></span><small id="checked"></small></dd></div>
+            <div><dt>Время работы</dt><dd id="uptime"></dd></div>
+            <div><dt>Адрес API</dt><dd><code id="address"></code> <button class="plain" id="copy" aria-label="Скопировать адрес API">Копировать</button></dd></div>
+            <div><dt>По умолчанию</dt><dd><code id="current"></code><small id="currentEffort"></small></dd></div>
+          </dl>
+        </section>
+        <section class="panel">
+          <div class="row">
+            <h2>Настройки модели</h2>
+            <button id="refresh" class="plain">Обновить список</button>
+          </div>
+          <div class="fields">
+            <div><label for="model">Модель</label><select id="model"></select></div>
+            <div><label for="effort">Уровень рассуждения</label><select id="effort"></select></div>
+          </div>
+          <small id="source"></small>
+          <small id="warning" class="warn"></small>
+          <div class="actions">
+            <button class="primary" id="save" disabled>Сохранить</button>
+            <button id="test" disabled>Проверить модель</button>
+          </div>
+          <small>Проверка отправит один короткий запрос с выбранными параметрами и потратит часть лимита Codex.</small>
+          <div id="message" role="status"></div>
+        </section>
+      </div>
+      <section class="panel history">
+        <div class="row">
+          <h2>Последние запросы</h2>
+          <label class="filter"><input type="checkbox" id="failed"> Только ошибки</label>
+        </div>
+        <div class="scroll">
+          <table aria-label="Последние запросы">
+            <thead><tr><th>Время</th><th>Тип</th><th>Модель</th><th>Уровень</th><th>Токены</th><th>Длительность</th><th>Результат</th></tr></thead>
+            <tbody id="history"></tbody>
+          </table>
+          <p id="empty"></p>
+        </div>
+        <small>До 30 записей в памяти процесса. Тексты запросов и ответов в журнал не попадают.</small>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

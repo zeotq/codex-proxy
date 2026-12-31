@@ -38,6 +38,12 @@ export function resolveModel(model?: string | null): string {
   return model || CONFIG.defaultModel;
 }
 
+// An explicit undefined means the dashboard selected automatic reasoning,
+// even if the launcher provided a fixed effort.
+function defaultEffort(defaults?: Partial<CodexSubprocessOptions>) {
+  return defaults && "effort" in defaults ? defaults.effort : CONFIG.defaultEffort;
+}
+
 // ── Chat Completions → Codex ────────────────────────────────────────
 
 /**
@@ -98,7 +104,7 @@ export function chatRequestToOptions(
   req: ChatCompletionRequest,
   defaults?: Partial<CodexSubprocessOptions>,
 ): { prompt: string; imageUrls: string[]; options: CodexSubprocessOptions } {
-  const model = resolveModel(req.model);
+  const model = resolveModel(req.model || defaults?.model);
   const { prompt, systemInstruction, imageInputs } = chatMessagesToPrompt(req.messages);
   const finalPrompt = appendToolInstructions(appendStructuredOutputInstruction(prompt, req), req);
 
@@ -109,7 +115,7 @@ export function chatRequestToOptions(
     imageUrls,
     options: {
       model,
-      effort: req.reasoning_effort ?? defaults?.effort ?? CONFIG.defaultEffort,
+      effort: req.reasoning_effort ?? defaultEffort(defaults),
       instructions: systemInstruction || defaults?.instructions,
       timeoutMs: defaults?.timeoutMs,
       initTimeoutMs: defaults?.initTimeoutMs,
@@ -129,7 +135,7 @@ export function responsesRequestToOptions(
   req: ResponseRequest,
   defaults?: Partial<CodexSubprocessOptions>,
 ): { prompt: string; imageUrls: string[]; options: CodexSubprocessOptions } {
-  const model = resolveModel(req.model);
+  const model = resolveModel(req.model || defaults?.model);
   let prompt: string;
   let imageUrls: string[] = [];
 
@@ -145,7 +151,7 @@ export function responsesRequestToOptions(
     imageUrls,
     options: {
       model,
-      effort: req.reasoning?.effort ?? defaults?.effort ?? CONFIG.defaultEffort,
+      effort: req.reasoning?.effort ?? defaultEffort(defaults),
       instructions: req.instructions || defaults?.instructions,
       timeoutMs: defaults?.timeoutMs,
       initTimeoutMs: defaults?.initTimeoutMs,

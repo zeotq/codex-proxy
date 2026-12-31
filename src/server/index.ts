@@ -1,6 +1,7 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import { createServer, type Server } from "node:http";
 import { randomUUID as uuid } from "node:crypto";
+import { Dashboard, loopbackHost, mountDashboard } from "./dashboard.js";
 import { requireApiKey } from "./auth.js";
 import { verifyIsolation } from "../subprocess/isolation.js";
 import { CONFIG, parseConfig } from "./config.js";
@@ -18,9 +19,10 @@ export interface ServerOptions {
 
 let serverInstance: Server | null = null;
 
-export function createApp(options: Pick<ServerOptions, "maxBodySize"> = {}): Express {
+export function createApp(options: Pick<ServerOptions, "maxBodySize"> = {}, dashboard = new Dashboard()): Express {
   const app = express();
   app.disable("x-powered-by");
+  mountDashboard(app);
   if (CONFIG.cors) {
     app.use((req: Request, res: Response, next: NextFunction) => {
       const origin = req.header("origin");
@@ -49,8 +51,12 @@ export function createApp(options: Pick<ServerOptions, "maxBodySize"> = {}): Exp
     });
     next();
   });
+  app.post(["/chat/completions", "/v1/chat/completions", "/responses", "/v1/responses"], (req, res, next) => {
+    dashboard.track(res, req.path.toLowerCase().includes("completions") ? "chat" : "responses");
+    next();
+  });
   app.use(express.json({ limit: options.maxBodySize || CONFIG.maxBodySize }));
-  app.use(createRouter());
+  app.use(createRouter(dashboard));
   app.use((_req: Request, res: Response) => {
     const body = invalidRequestError("Not found");
     body.error.code = "not_found";
@@ -67,9 +73,10 @@ export function createApp(options: Pick<ServerOptions, "maxBodySize"> = {}): Exp
 
 export async function startServer(options: ServerOptions = {}) {
   const cfg = parseConfig(process.env);
-  const host = options.host || cfg.host;
+  const host = loopbackHost(options.host || cfg.host);
   const port = options.port ?? cfg.port;
-  const app = createApp(options);
+  const dashboard = new Dashboard();
+  const app = createApp(options, dashboard);
 
   await verifyIsolation();
   trace("server.start.request", { host, port, options, config: cfg });
@@ -82,7 +89,7 @@ export async function startServer(options: ServerOptions = {}) {
     });
     server.listen(port, host, () => {
       trace("server.start.listen", { host, port });
-      prewarmGlobalPool();
+      prewarmGlobalPool(dashboard.defaults);
       resolve({ app, server, host, port });
     });
   });

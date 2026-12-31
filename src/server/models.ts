@@ -40,11 +40,14 @@ async function discover(): Promise<ModelEntry[]> {
   }
 }
 
-export function createCatalog(load = discover, now = Date.now) {
+export type ModelSource = "codex" | "stale" | "fallback";
+
+export function createCatalog(load = discover, now = Date.now, onRefresh?: (source: ModelSource, models: ModelEntry[]) => void) {
+  const fallback: ModelEntry[] = AVAILABLE_MODELS.map(id => ({ id }));
   let cached: ModelEntry[] | undefined;
   let nextRefresh = 0;
   let pending: Promise<void> | undefined;
-  let source = "fallback";
+  let source: ModelSource = "fallback";
 
   async function refresh() {
     try {
@@ -57,15 +60,14 @@ export function createCatalog(load = discover, now = Date.now) {
       source = cached ? "stale" : "fallback";
       nextRefresh = now() + 30_000;
     }
+    onRefresh?.(source, cached ?? fallback);
   }
 
-  return async () => {
-    if (now() >= nextRefresh) {
+  return async (force = false) => {
+    if (force || now() >= nextRefresh) {
       pending ??= refresh().finally(() => { pending = undefined; });
-      await pending;
     }
-    return { source, models: cached ?? AVAILABLE_MODELS.map(id => ({ id })) };
+    if (pending) await pending;
+    return { source, models: cached ?? fallback };
   };
 }
-
-export const getModels = createCatalog();

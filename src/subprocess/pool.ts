@@ -229,10 +229,13 @@ export const GLOBAL_CODEX_POOL = new CodexWorkerPool<CodexSubprocess>({
   createWorker: () => new CodexSubprocess(),
 });
 
-export function prewarmGlobalPool(): void {
+export function prewarmGlobalPool(defaults: Pick<CodexSubprocessOptions, "model" | "effort"> = {
+  model: CONFIG.defaultModel, effort: CONFIG.defaultEffort,
+}): void {
   if (!CONFIG.initPool || CONFIG.runtime !== "pool") return;
-  GLOBAL_CODEX_POOL.prewarm(CONFIG.prewarmModels.map((model) => ({
-    model,
+  const models = process.env.CODEX_PROXY_PREWARM_MODELS ? CONFIG.prewarmModels : [defaults.model];
+  GLOBAL_CODEX_POOL.prewarm(models.map((model) => ({
+    model, effort: defaults.effort,
     timeoutMs: CONFIG.defaultTimeoutMs,
     initTimeoutMs: CONFIG.initTimeoutMs,
     turnStartTimeoutMs: CONFIG.turnStartTimeoutMs,

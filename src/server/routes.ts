@@ -5,7 +5,6 @@
 import { Router, type Request, type Response } from "express";
 import { randomUUID as uuid } from "node:crypto";
 import {
-  resolveModel,
   chatRequestToOptions,
   responsesRequestToOptions,
   canonicalModelLabel,
@@ -39,7 +38,8 @@ import { resolveRuntime, type RuntimeMode } from "../subprocess/runtime.js";
 import { resolveSessionOptions, type ResolvedSessionOptions } from "./sticky-options.js";
 import { startSseKeepalive, guardedWrite, createSseKeepaliveComment } from "./keepalive.js";
 import { incCounter, observeHistogram, recordFallback, recordRequest, renderMetrics, recordStickySessionMode } from "./metrics.js";
-import { getModels, type ModelEntry } from "./models.js";
+import { Dashboard } from "./dashboard.js";
+import type { ModelEntry } from "./models.js";
 import { isEffort, EFFORTS } from "../adapter/reasoning.js";
 import { CONFIG } from "./config.js";
 import { CodexProxyError, invalidRequestError, mapErrorToHttp } from "./errors.js";
@@ -83,7 +83,7 @@ export function buildVersionPayload() {
 
 // ── Router factory ───────────────────────────────────────────────────
 
-export function createRouter(): Router {
+export function createRouter(dashboard = new Dashboard()): Router {
   const router = Router();
 
   // Health
@@ -95,22 +95,49 @@ export function createRouter(): Router {
     res.json(buildVersionPayload());
   });
 
-  // Deep health: verifies the codex binary and app-server path with a tiny turn.
-  router.get("/healthz/deep", async (_req: Request, res: Response) => {
+  router.get("/admin/status", (_req, res) => res.json(dashboard.snapshot()));
+  router.post("/admin/settings", (req, res) => {
+    if (!dashboard.accepts(req.body)) {
+      res.status(400).json(invalidRequestError("Invalid model or effort"));
+      return;
+    }
+    try {
+      res.json(dashboard.save(req.body));
+    } catch {
+      res.status(500).json({ error: { code: "settings_write_failed" } });
+    }
+  });
+
+  // Reuse the deep health probe for a draft selection without saving it.
+  const checkModel = async (req: Request, res: Response, test: boolean) => {
     const started = Date.now();
-    const model = resolveModel(process.env.CODEX_PROXY_HEALTH_MODEL || CONFIG.defaultModel);
+    if (test && !dashboard.accepts(req.body)) {
+      res.status(400).json(invalidRequestError("Invalid model or effort"));
+      return;
+    }
+    const model = test ? req.body.model : process.env.CODEX_PROXY_HEALTH_MODEL || dashboard.defaults.model;
+    const effort = test ? req.body.effort ?? undefined : dashboard.defaults.effort;
+    if (test) {
+      dashboard.track(res, "test");
+      dashboard.identify(res, model, effort);
+    }
+    const prompt = "Reply with OK only.";
     const subprocess = new CodexSubprocess();
     try {
-      await subprocess.start({ model, timeoutMs: CONFIG.healthTimeoutMs, initTimeoutMs: CONFIG.initTimeoutMs });
-      const result = await subprocess.submitTurn("Reply with OK only.", {
-        model,
+      await subprocess.start({ model, effort, timeoutMs: CONFIG.healthTimeoutMs, initTimeoutMs: CONFIG.initTimeoutMs });
+      const result = await subprocess.submitTurn(prompt, {
+        model, effort,
         timeoutMs: CONFIG.healthTimeoutMs,
         initTimeoutMs: CONFIG.initTimeoutMs,
         turnStartTimeoutMs: CONFIG.turnStartTimeoutMs,
       });
-      res.json({ ok: true, status: "ok", model, latency_ms: Date.now() - started, text: result.text.slice(0, 80) });
+      if (result.finishReason === "error" || !result.text.trim()) throw new CodexProxyError("codex", "Model check failed");
+      if (test) dashboard.usage(res, annotateTurnUsage(result, prompt, model));
+      res.json({ ok: true, status: "ok", model, latency_ms: Date.now() - started,
+        ...(test ? {} : { text: result.text.slice(0, 80) }) });
     } catch (err) {
       const mapped = mapErrorToHttp(err);
+      if (test) res.locals.entry.error = mapped.body.error.code;
       res.status(503).json({
         ok: false,
         status: "error",
@@ -121,7 +148,9 @@ export function createRouter(): Router {
     } finally {
       subprocess.kill();
     }
-  });
+  };
+  router.get("/healthz/deep", (req, res, next) => { checkModel(req, res, false).catch(next); });
+  router.post("/admin/test", (req, res, next) => { checkModel(req, res, true).catch(next); });
 
   // Metrics
   router.get("/metrics", (_req: Request, res: Response) => {
@@ -130,10 +159,11 @@ export function createRouter(): Router {
   });
 
   // Models
-  const handleModels = async (_req: Request, res: Response) => {
-    const { source, models } = await getModels();
+  const handleModels = async (req: Request, res: Response) => {
+    const { source, models } = await dashboard.catalog(req.method === "POST");
     res.set("X-Codex-Proxy-Models-Source", source).json(buildModelList(models));
   };
+  router.post("/admin/models/refresh", handleModels);
   router.get("/models", handleModels);
   router.get("/v1/models", handleModels);
 
@@ -178,16 +208,17 @@ export function createRouter(): Router {
       return;
     }
 
-    const model = resolveModel(body.model);
-    const label = canonicalModelLabel(model);
-    trace("route.chat_completions.model", { requestId, requestedModel: body.model, resolvedModel: model, label });
-
     const { prompt, imageUrls, options } = chatRequestToOptions(body, {
+      ...dashboard.defaults,
       timeoutMs: CONFIG.defaultTimeoutMs,
       initTimeoutMs: CONFIG.initTimeoutMs,
       turnStartTimeoutMs: CONFIG.turnStartTimeoutMs,
     });
+    const { model } = options;
+    const label = canonicalModelLabel(model);
+    trace("route.chat_completions.model", { requestId, requestedModel: body.model, resolvedModel: model, label });
     trace("route.chat_completions.options", { requestId, prompt, imageUrls, options, stream: body.stream });
+    dashboard.identify(res, model, options.effort);
     if (CONFIG.textOnly && imageUrls.length) {
       res.status(400).json(invalidRequestError("Images are disabled in text-only mode"));
       return;
@@ -250,7 +281,7 @@ export function createRouter(): Router {
         }
         status = "ok";
         trace("route.chat_completions.stream.result", { requestId, result });
-        annotateTurnUsage(result, prompt, model);
+        dashboard.usage(res, annotateTurnUsage(result, prompt, model));
 
         const proxyToolCalls = emulateTools ? extractAllProxyToolCalls(result.text, body) : [];
         if (proxyToolCalls.length > 0) {
@@ -287,7 +318,7 @@ export function createRouter(): Router {
           imageUrls,
         );
         trace("route.chat_completions.result", { requestId, result });
-        annotateTurnUsage(result, prompt, model);
+        dashboard.usage(res, annotateTurnUsage(result, prompt, model));
         const requestedTool = requestedFunctionTool(body);
         const proxyToolCalls = extractAllProxyToolCalls(result.text, body);
         const response = proxyToolCalls.length > 1
@@ -311,6 +342,7 @@ export function createRouter(): Router {
       incCounter("codex_proxy_errors_total", { endpoint: "chat_completions", model: label });
       if (err instanceof CodexProxyError && err.kind === "client_closed") return;
       const mapped = mapErrorToHttp(err);
+      res.locals.entry.error = mapped.body.error.code;
       trace("route.chat_completions.error_mapped", { requestId, mapped, headersSent: res.headersSent, writableEnded: res.writableEnded });
       if (!res.headersSent) {
         res.status(mapped.status).json(mapped.body);
@@ -341,16 +373,17 @@ export function createRouter(): Router {
       return;
     }
 
-    const model = resolveModel(body.model);
-    const label = canonicalModelLabel(model);
-    trace("route.responses.model", { requestId, requestedModel: body.model, resolvedModel: model, label });
-
     const { prompt, imageUrls, options } = responsesRequestToOptions(body, {
+      ...dashboard.defaults,
       timeoutMs: CONFIG.defaultTimeoutMs,
       initTimeoutMs: CONFIG.initTimeoutMs,
       turnStartTimeoutMs: CONFIG.turnStartTimeoutMs,
     });
+    const { model } = options;
+    const label = canonicalModelLabel(model);
+    trace("route.responses.model", { requestId, requestedModel: body.model, resolvedModel: model, label });
     trace("route.responses.options", { requestId, prompt, imageUrls, options, stream: body.stream });
+    dashboard.identify(res, model, options.effort);
     if (CONFIG.textOnly && imageUrls.length) {
       res.status(400).json(invalidRequestError("Images are disabled in text-only mode"));
       return;
@@ -445,7 +478,7 @@ export function createRouter(): Router {
         }
         status = "ok";
         trace("route.responses.stream.result", { requestId, result });
-        annotateTurnUsage(result, prompt, model);
+        dashboard.usage(res, annotateTurnUsage(result, prompt, model));
 
         // output_text.done
         safeWrite(makeResponseTextDoneEvent(0, 0, result.text, { responseId: respId, itemId: outputId }));
@@ -506,7 +539,7 @@ export function createRouter(): Router {
           imageUrls,
         );
         trace("route.responses.result", { requestId, result });
-        annotateTurnUsage(result, prompt, model);
+        dashboard.usage(res, annotateTurnUsage(result, prompt, model));
         const response = turnResultToResponseObject(result, model, {
           instructions: body.instructions ?? null,
           metadata: body.metadata,
@@ -528,6 +561,7 @@ export function createRouter(): Router {
       incCounter("codex_proxy_errors_total", { endpoint: "responses", model: label });
       if (err instanceof CodexProxyError && err.kind === "client_closed") return;
       const mapped = mapErrorToHttp(err);
+      res.locals.entry.error = mapped.body.error.code;
       trace("route.responses.error_mapped", { requestId, mapped, headersSent: res.headersSent, writableEnded: res.writableEnded });
       if (!res.headersSent) {
         res.status(mapped.status).json(mapped.body);
