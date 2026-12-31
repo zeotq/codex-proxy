@@ -18,8 +18,9 @@ export interface ServerOptions {
 }
 
 let serverInstance: Server | null = null;
+let activeDashboard: Dashboard | undefined;
 
-export function createApp(options: Pick<ServerOptions, "maxBodySize"> = {}, dashboard = new Dashboard()): Express {
+export function createApp(options: Pick<ServerOptions, "maxBodySize"> = {}, dashboard = new Dashboard(undefined, "OFF")): Express {
   const app = express();
   app.disable("x-powered-by");
   mountDashboard(app);
@@ -89,6 +90,8 @@ export async function startServer(options: ServerOptions = {}) {
     });
     server.listen(port, host, () => {
       trace("server.start.listen", { host, port });
+      activeDashboard = dashboard;
+      dashboard.journal.start();
       prewarmGlobalPool(dashboard.defaults);
       resolve({ app, server, host, port });
     });
@@ -99,6 +102,8 @@ export async function stopServer(graceMs = CONFIG.shutdownGraceMs): Promise<void
   if (!serverInstance) return;
   trace("server.stop.request", { graceMs });
   const server = serverInstance;
+  const dashboard = activeDashboard;
+  activeDashboard = undefined;
   serverInstance = null;
   drainGlobalPool();
   drainGlobalSessions();
@@ -119,4 +124,5 @@ export async function stopServer(graceMs = CONFIG.shutdownGraceMs): Promise<void
       }
     });
   });
+  await dashboard?.journal.stop();
 }

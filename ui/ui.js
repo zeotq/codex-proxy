@@ -1,3 +1,5 @@
+import { initLogs } from "./logs.js";
+
 const $ = id => document.getElementById(id);
 const number = value => value.toLocaleString("ru-RU");
 const time = value => new Date(value).toLocaleTimeString("ru-RU");
@@ -14,7 +16,7 @@ const messages = {
   "HTTP 413": "Слишком большой запрос",
 };
 const sources = { codex: "Codex", stale: "последний успешный ответ Codex", fallback: "встроенный список" };
-const types = { chat: "Чат", responses: "Responses", test: "Проверка" };
+const renderLogs = initLogs({ api, duration, show, messages });
 let key = "";
 let status;
 let models = [];
@@ -28,7 +30,7 @@ function show(id, text, tone = "") {
   if (tone) $(id).classList.add(tone);
 }
 
-async function api(path, body) {
+async function api(path, body, format = "json") {
   const headers = { Authorization: "Bearer " + key };
   if (body) headers["Content-Type"] = "application/json";
   let response;
@@ -46,30 +48,22 @@ async function api(path, body) {
     if (!$("dashboard").hidden) location.reload();
     throw new Error("Проверьте ключ API.");
   }
-  const data = await response.json();
+  if (response.ok && format === "download") return response.blob();
+  if (format === "replay") {
+    const id = response.headers.get("X-Codex-Proxy-Log-Id");
+    if (response.body) {
+      const reader = response.body.getReader();
+      while (!(await reader.read()).done) { /* drain SSE through completion */ }
+    }
+    return { id, status: response.status };
+  }
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(messages[data.error?.code] || (response.status === 400
       ? "Проверьте модель и уровень рассуждения. Обновите список."
       : "Ошибка HTTP " + response.status));
   }
   return { data, source: response.headers.get("X-Codex-Proxy-Models-Source") };
-}
-
-function history() {
-  const rows = status.recent.filter(item => !$("failed").checked || item.error);
-  $("history").replaceChildren(...rows.map(item => {
-    const row = document.createElement("tr");
-    const result = messages[item.error] || item.error || "Успешно";
-    const model = item.model === "other" ? "Вне списка" : item.model;
-    const values = [time(item.at), types[item.endpoint], model || "—", item.effort || (model ? "Авто" : "—"),
-      number(item.tokens), duration(item.durationMs), result];
-    for (const value of values) row.insertCell().textContent = value;
-    row.lastElementChild.className = item.error ? "error" : "ok";
-    row.lastElementChild.title = item.error || "";
-    return row;
-  }));
-  $("empty").hidden = !!rows.length;
-  show("empty", $("failed").checked ? "Ошибок в журнале нет" : "Пока нет запросов. Проверьте модель или отправьте запрос через API.");
 }
 
 function render() {
@@ -89,7 +83,7 @@ function render() {
   show("estimated", totals.estimated ? "С оценкой в " + number(totals.estimated) + " зап." : "По данным Codex");
   show("split", number(totals.input) + " / " + number(totals.output));
   show("warning", status.loadFailed ? "Настройки не прочитаны. Используются параметры запуска." : "");
-  history();
+  renderLogs(status);
   controls();
 }
 
@@ -197,7 +191,6 @@ $("login").onsubmit = async event => {
 
 $("logout").onclick = () => { key = ""; location.reload(); };
 $("refresh").onclick = () => loadModels(true);
-$("failed").onchange = history;
 $("model").onchange = () => { show("message", ""); selectEffort(selection().effort); };
 $("effort").onchange = () => { show("message", ""); controls(); };
 $("save").onclick = () => action("Сохраняем…", async () => {

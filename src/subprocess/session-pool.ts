@@ -1,4 +1,5 @@
 import { buildPoolKey, type PoolWorker } from "./pool.js";
+import { ObservedWorker } from "./observed-worker.js";
 import { CodexSubprocess, type CodexSubprocessOptions, type DeltaCallback, type NotificationCallback, type TurnResult } from "./manager.js";
 import { CONFIG } from "../server/config.js";
 import { CodexProxyError } from "../server/errors.js";
@@ -353,7 +354,7 @@ export const GLOBAL_CODEX_SESSIONS = new CodexSessionPool<CodexSubprocess>({
   ttlMs: CONFIG.stickyDefaultTtlSeconds * 1000 || CONFIG.sessionTtlMs,
   absoluteTtlMs: CONFIG.stickyAbsoluteTtlSeconds * 1000,
   queueTimeoutMs: CONFIG.stickyQueueTimeoutMs,
-  createWorker: () => new CodexSubprocess(),
+  createWorker: () => new ObservedWorker(),
 });
 
 export function stickyPoolStats(): StickyPoolStats {

@@ -38,6 +38,9 @@ import { resolveRuntime, type RuntimeMode } from "../subprocess/runtime.js";
 import { resolveSessionOptions, type ResolvedSessionOptions } from "./sticky-options.js";
 import { startSseKeepalive, guardedWrite, createSseKeepaliveComment } from "./keepalive.js";
 import { incCounter, observeHistogram, recordFallback, recordRequest, renderMetrics, recordStickySessionMode } from "./metrics.js";
+import { ObservedWorker } from "../subprocess/observed-worker.js";
+import { observe, observations } from "./diagnostics.js";
+import { journalRoutes } from "./journal.js";
 import { Dashboard } from "./dashboard.js";
 import type { ModelEntry } from "./models.js";
 import { isEffort, EFFORTS } from "../adapter/reasoning.js";
@@ -85,6 +88,7 @@ export function buildVersionPayload() {
 
 export function createRouter(dashboard = new Dashboard()): Router {
   const router = Router();
+  journalRoutes(router, dashboard.journal, () => dashboard.clearRecent());
 
   // Health
   router.get("/health", (_req: Request, res: Response) => {
@@ -122,22 +126,20 @@ export function createRouter(dashboard = new Dashboard()): Router {
       dashboard.identify(res, model, effort);
     }
     const prompt = "Reply with OK only.";
-    const subprocess = new CodexSubprocess();
+    const subprocess = new ObservedWorker();
+    const options = { model, effort, timeoutMs: CONFIG.healthTimeoutMs,
+      initTimeoutMs: CONFIG.initTimeoutMs, turnStartTimeoutMs: CONFIG.turnStartTimeoutMs };
+    if (test) observe(res).bind(options, "oneshot");
     try {
-      await subprocess.start({ model, effort, timeoutMs: CONFIG.healthTimeoutMs, initTimeoutMs: CONFIG.initTimeoutMs });
-      const result = await subprocess.submitTurn(prompt, {
-        model, effort,
-        timeoutMs: CONFIG.healthTimeoutMs,
-        initTimeoutMs: CONFIG.initTimeoutMs,
-        turnStartTimeoutMs: CONFIG.turnStartTimeoutMs,
-      });
+      await subprocess.start(options);
+      const result = await subprocess.submitTurn(prompt, options);
       if (result.finishReason === "error" || !result.text.trim()) throw new CodexProxyError("codex", "Model check failed");
       if (test) dashboard.usage(res, annotateTurnUsage(result, prompt, model));
       res.json({ ok: true, status: "ok", model, latency_ms: Date.now() - started,
         ...(test ? {} : { text: result.text.slice(0, 80) }) });
     } catch (err) {
       const mapped = mapErrorToHttp(err);
-      if (test) res.locals.entry.error = mapped.body.error.code;
+      if (test) observe(res).failure(err);
       res.status(503).json({
         ok: false,
         status: "error",
@@ -233,6 +235,7 @@ export function createRouter(dashboard = new Dashboard()): Router {
     }
     recordStickySessionMode(session.options.mode, "accepted");
     setSessionHeaders(res, session.options);
+    observe(res).bind(options, session.options.mode === "sticky" ? "sticky" : session.options.mode === "stateless" ? "oneshot" : runtime);
     res.on("close", () => {
       trace("route.chat_completions.close", { requestId, status, writableEnded: res.writableEnded, durationMs: Date.now() - reqStart });
       recordRequest({ endpoint: "chat_completions", model, runtime, status, durationMs: Date.now() - reqStart });
@@ -284,6 +287,9 @@ export function createRouter(dashboard = new Dashboard()): Router {
         dashboard.usage(res, annotateTurnUsage(result, prompt, model));
 
         const proxyToolCalls = emulateTools ? extractAllProxyToolCalls(result.text, body) : [];
+        observe(res).response(proxyToolCalls.length
+          ? turnResultToMultiToolCallChatCompletion(result, model, proxyToolCalls)
+          : turnResultToChatCompletion(result, model));
         if (proxyToolCalls.length > 0) {
           for (let i = 0; i < proxyToolCalls.length; i++) {
             const toolCall = makeToolCall(result.turnId, proxyToolCalls[i].name, proxyToolCalls[i].arguments, i);
@@ -342,7 +348,7 @@ export function createRouter(dashboard = new Dashboard()): Router {
       incCounter("codex_proxy_errors_total", { endpoint: "chat_completions", model: label });
       if (err instanceof CodexProxyError && err.kind === "client_closed") return;
       const mapped = mapErrorToHttp(err);
-      res.locals.entry.error = mapped.body.error.code;
+      observe(res).failure(err);
       trace("route.chat_completions.error_mapped", { requestId, mapped, headersSent: res.headersSent, writableEnded: res.writableEnded });
       if (!res.headersSent) {
         res.status(mapped.status).json(mapped.body);
@@ -398,6 +404,7 @@ export function createRouter(dashboard = new Dashboard()): Router {
     }
     recordStickySessionMode(session.options.mode, "accepted");
     setSessionHeaders(res, session.options);
+    observe(res).bind(options, session.options.mode === "sticky" ? "sticky" : session.options.mode === "stateless" ? "oneshot" : runtime);
     res.on("close", () => {
       trace("route.responses.close", { requestId, status, writableEnded: res.writableEnded, durationMs: Date.now() - reqStart });
       recordRequest({ endpoint: "responses", model, runtime, status, durationMs: Date.now() - reqStart });
@@ -512,6 +519,7 @@ export function createRouter(dashboard = new Dashboard()): Router {
           temperature: body.temperature ?? null,
           topP: body.top_p ?? null,
         });
+        observe(res).response(finalResponse);
         safeWrite(makeResponseStreamEvent("response.completed", {
           response: finalResponse,
         }));
@@ -561,7 +569,7 @@ export function createRouter(dashboard = new Dashboard()): Router {
       incCounter("codex_proxy_errors_total", { endpoint: "responses", model: label });
       if (err instanceof CodexProxyError && err.kind === "client_closed") return;
       const mapped = mapErrorToHttp(err);
-      res.locals.entry.error = mapped.body.error.code;
+      observe(res).failure(err);
       trace("route.responses.error_mapped", { requestId, mapped, headersSent: res.headersSent, writableEnded: res.writableEnded });
       if (!res.headersSent) {
         res.status(mapped.status).json(mapped.body);
@@ -641,6 +649,11 @@ async function runTurn(
       && isPoolTransportFault(err)
     ) {
       traceError("run_turn.pool_failure_fallback", err, { endpoint, options, effectiveRuntime });
+      const obs = observations.get(options);
+      if (obs) {
+        obs.debug("pool.fallback");
+        obs.record.runtime = "pool → oneshot";
+      }
       recordFallback("pool_failure");
       incCounter("codex_proxy_errors_total", { endpoint, model: options.model, runtime: "pool" });
       const fallbackResult = await runTurnOnce(prompt, options, "oneshot", deltaCallback, signal, undefined, notificationCallback, imageUrls);
@@ -663,6 +676,7 @@ async function runTurnOnce(
   imageUrls?: string[],
 ): Promise<TurnResult> {
   trace("run_turn_once.enter", { runtime, stickySession, options, prompt, imageUrls, streaming: Boolean(deltaCallback), signalAborted: signal?.aborted });
+  if (signal?.aborted) throw new CodexProxyError("client_closed", "client_closed");
   if (stickySession) {
     trace("run_turn_once.sticky.dispatch", { stickySession, options });
     const turn = GLOBAL_CODEX_SESSIONS.runTurn(stickySession, prompt, options, deltaCallback, notificationCallback, imageUrls);
@@ -673,10 +687,11 @@ async function runTurnOnce(
   }
 
   if (runtime === "oneshot") {
-    const subprocess = new CodexSubprocess();
+    const subprocess = new ObservedWorker();
     try {
       trace("run_turn_once.oneshot.start", { options });
       await subprocess.start(options);
+      if (signal?.aborted) throw new CodexProxyError("client_closed", "client_closed");
       trace("run_turn_once.oneshot.started", { options });
       const turn = deltaCallback
         ? subprocess.submitTurnStreaming(prompt, options, deltaCallback, notificationCallback, imageUrls)
@@ -697,6 +712,11 @@ async function runTurnOnce(
   try {
     trace("run_turn_once.pool.acquire", { options });
     lease = await GLOBAL_CODEX_POOL.acquire(options);
+    if (signal?.aborted) {
+      GLOBAL_CODEX_POOL.release(lease, true);
+      lease = null;
+      throw new CodexProxyError("client_closed", "client_closed");
+    }
     trace("run_turn_once.pool.acquired", { lease: { key: lease.key, warm: lease.warm }, options });
     const turn = deltaCallback
       ? lease.worker.submitTurnStreaming(prompt, options, deltaCallback, notificationCallback, imageUrls)

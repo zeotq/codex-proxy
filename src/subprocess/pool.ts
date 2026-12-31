@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ObservedWorker } from "./observed-worker.js";
 import { CodexSubprocess, type CodexSubprocessOptions } from "./manager.js";
 import { CONFIG } from "../server/config.js";
 import { recordPoolEvent, setPoolSize } from "../server/metrics.js";
@@ -226,7 +227,7 @@ function stableHash(value: string): string {
 export const GLOBAL_CODEX_POOL = new CodexWorkerPool<CodexSubprocess>({
   max: CONFIG.poolMax,
   ttlMs: CONFIG.poolTtlMs,
-  createWorker: () => new CodexSubprocess(),
+  createWorker: () => new ObservedWorker(),
 });
 
 export function prewarmGlobalPool(defaults: Pick<CodexSubprocessOptions, "model" | "effort"> = {

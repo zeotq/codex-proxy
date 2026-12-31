@@ -34,8 +34,11 @@ interface Options {
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "codex-panel-"));
   const file = join(dir, "settings.json");
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dashboard = new Dashboard(file);
+  t.after(async () => {
+    await dashboard.journal.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
   const app = createApp({}, dashboard);
   // Same HTTP parser and middleware as the standalone server, without TCP.
   async function request(url: string, opts: Options = {}) {
@@ -59,6 +62,7 @@ function fixture(t: TestContext) {
     socket.push([
       (body ? "POST " : "GET ") + url + " HTTP/1.1",
       "Host: " + (opts.host ?? "127.0.0.1:3466"), "Connection: close",
+      "User-Agent: Java-http-client/17.0.9",
       ...(token ? ["Authorization: Bearer " + token] : []),
       ...(opts.origin ? ["Origin: " + opts.origin] : []),
       "Content-Type: application/json", "Content-Length: " + Buffer.byteLength(body),
@@ -75,7 +79,7 @@ function fixture(t: TestContext) {
 
 test("only the three public UI files load without a key and enforce browser isolation", async t => {
   const { request } = fixture(t);
-  for (const url of ["/", "/ui.js", "/ui.css"]) {
+  for (const url of ["/", "/ui.js", "/logs.js", "/ui.css"]) {
     const r = await request(url, { token: "" });
     assert.equal(r.status, 200);
     assert.match(r.headers, /Content-Security-Policy: .*frame-ancestors 'none'/i);
@@ -221,4 +225,103 @@ test("bounded history includes malformed input and late SSE failures without raw
   assert.equal(state.recent[2].error, "HTTP 400");
   assert.equal(state.totals.errors, 32);
   assert.equal(state.totals.requests, 32);
+});
+
+test("journal requires same-origin auth and keeps searchable, masked JSON outside status", async t => {
+  const {request} = fixture(t);
+  for (const path of ["search","level","clear","export","some-id"]) {
+    const body = path === "some-id" ? undefined : {};
+    assert.equal((await request("/admin/logs/"+path,{token:"",body})).status,401);
+    assert.equal((await request("/admin/logs/"+path,{origin:"http://localhost:3000",body})).status,403);
+  }
+  const proto = CodexSubprocess.prototype;
+  t.mock.method(proto, "start", async () => ({}));
+  t.mock.method(proto, "submitTurn", async () => ({...response, text:"result " + key}));
+  const r = await request("/v1/chat/completions",{body:{
+    messages:[{role:"user",content:"Режиссёр: пример " + key + " Bearer test-secret"}],
+    api_key:"other-token", nested:{password:"private-pass"}, max_tokens:512,
+  }});
+  const id = /X-Codex-Proxy-Log-Id: ([a-f0-9-]+)/i.exec(r.headers)![1];
+  const list = await request("/admin/logs/search",{body:{q:"РЕЖИССЁР",status:"ok",type:"chat"}});
+  assert.equal(list.json().items[0].id,id);
+  assert.doesNotMatch(list.text,/пример|result /);
+  const detail = await request("/admin/logs/"+id);
+  assert.equal(detail.status,200);
+  assert.equal(detail.json().client,"Java-http-client/17.0.9");
+  assert.equal(detail.json().maxTokens,512);
+  assert.equal(detail.json().redacted,true);
+  assert.match(detail.text,/пример/);
+  assert.match(detail.text,/result /);
+  for (const str of [detail.text,(await request("/admin/logs/export",{body:{}})).text]) {
+    assert.ok(!str.includes(key));
+    assert.doesNotMatch(str,/test-secret|other-token|private-pass/);
+    assert.match(str,/REDACTED/);
+  }
+  assert.doesNotMatch((await request("/admin/status")).text,/пример|result /);
+  assert.equal((await request("/admin/logs/search",{body:{status:"error"}})).json().items.length,0);
+  assert.equal((await request("/admin/logs/clear",{body:{}})).status,400);
+  assert.equal((await request("/admin/logs/clear",{body:{confirm:true}})).status,200);
+  assert.equal((await request("/admin/logs/"+id)).status,404);
+});
+
+test("debug captures each worker stage, TTFT and normalized names, never raw notifications", async t => {
+  const {request} = fixture(t);
+  const proto = CodexSubprocess.prototype;
+  t.mock.method(proto, "start", async () => ({}));
+  t.mock.method(proto, "write" as any, function (this: CodexSubprocess, msg: any) {
+    const threadId = "test-thread";
+    this["handleMessage"]({jsonrpc:"2.0",id:msg.id,result:{thread:{id:threadId},turn:{id:"t"}}});
+    if (msg.method !== "turn/start") return;
+    const send = (method:string, data = {}) => this["handleMessage"]({jsonrpc:"2.0",method,params:{threadId,...data}});
+    send("turn/started",{internal:"private-event"});
+    send("item/agentMessage/delta",{delta:"hello"});
+    send("turn/completed",{turn:{id:"t",status:"completed"}});
+  });
+  assert.equal((await request("/admin/logs/level",{body:{level:"DEBUG"}})).status,200);
+  const output = await request("/v1/responses",{body:{input:"ask",stream:true}});
+  assert.equal(output.status,200);
+  const id = (await request("/admin/logs/search",{body:{}})).json().items[0].id;
+  const detail = await request("/admin/logs/"+id);
+  const data = detail.json();
+  assert.equal(data.response.output_text,"hello");
+  assert.equal(typeof data.ttft,"number");
+  assert.ok(data.events.some((e:any)=>e.event==="turn/started"));
+  assert.doesNotMatch(detail.text,/private-event/);
+  assert.deepEqual(data.timeline.map((s:any)=>s.phase),["received","validated","queued","worker_start","thread_start","turn_start",
+    "waiting_for_first_token","generating","sending_response","completed"]);
+});
+
+test("journal detects socket reset before first token and retains the matching request", async t => {
+  const {dashboard} = fixture(t);
+  const app = createApp({}, dashboard);
+  const socket = new Duplex({read(){},write(_,__,cb){cb();}});
+  const server = createServer(app);
+  const proto = CodexSubprocess.prototype;
+  t.mock.method(proto, "start", async () => ({}));
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(proto, "submitTurn", async () => {
+    release();
+    return new Promise(resolve => socket.once("close",()=>resolve({...response})));
+  });
+  server.emit("connection",socket);
+  const body = JSON.stringify({messages:[{role:"user",content:"clip-123"}]});
+  socket.push(["POST /v1/chat/completions HTTP/1.1","Host: localhost","Authorization: Bearer "+key,
+    "Content-Type: application/json","Content-Length: "+Buffer.byteLength(body),"",body].join("\r\n"));
+  await waiting;
+  const active = dashboard.journal.snapshot().active;
+  assert.equal(active.length,1);
+  socket.destroy(Object.assign(new Error("not for logs"),{code:"ECONNRESET"}));
+  await new Promise(resolve => setImmediate(resolve));
+  await dashboard.journal.flush();
+  const records = [];
+  for await (const row of dashboard.journal.read()) records.push(row);
+  assert.equal(records.length,1);
+  assert.equal(records[0].id,active[0].id);
+  assert.equal(records[0].socketError,"ECONNRESET");
+  assert.equal(records[0].error,"connection_reset");
+  assert.equal(records[0].ttft,undefined);
+  assert.match(JSON.stringify(records[0].request),/clip-123/);
+  assert.doesNotMatch(JSON.stringify(records),/not for logs/);
+  assert.equal(dashboard.journal.snapshot().active.length,0);
 });

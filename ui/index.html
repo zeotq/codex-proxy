@@ -72,20 +72,69 @@
           <div id="message" role="status"></div>
         </section>
       </div>
+      <section class="panel journal">
+        <div class="row">
+          <h2>Диагностика</h2>
+          <label class="inline">Запись на диск
+            <select id="level">
+              <option value="OFF">OFF · Выключена</option>
+              <option value="BASIC">BASIC · Метаданные</option>
+              <option value="ERRORS">ERRORS · Тексты ошибок</option>
+              <option value="FULL">FULL · Запросы и ответы</option>
+              <option value="DEBUG">DEBUG · События Codex</option>
+            </select>
+          </label>
+        </div>
+        <small id="privacy"></small>
+        <div id="storageWarning" class="warn" role="status"></div>
+        <div id="performance"></div>
+        <small id="breakdown"></small>
+        <div id="active"></div>
+        <div id="memory"></div>
+      </section>
       <section class="panel history">
         <div class="row">
-          <h2>Последние запросы</h2>
-          <label class="filter"><input type="checkbox" id="failed"> Только ошибки</label>
+          <h2>Журнал запросов</h2>
+          <div class="row">
+            <button id="exportLog">Экспорт JSONL</button>
+            <button id="clearLog" class="error">Очистить</button>
+          </div>
         </div>
+        <div class="filters">
+          <input type="search" id="searchLog" placeholder="Текст или ID" aria-label="Поиск по журналу" maxlength="256">
+          <input id="modelLog" list="knownModels" placeholder="Модель" aria-label="Модель в журнале">
+          <datalist id="knownModels"></datalist>
+          <input type="date" id="dateLog" title="Дата файла по UTC" aria-label="Дата по UTC">
+          <select id="typeLog" aria-label="Тип запроса"><option value="">Все типы</option><option value="chat">Чат</option><option value="responses">Responses</option><option value="test">Проверка</option></select>
+          <select id="statusLog" aria-label="Результат"><option value="">Все результаты</option><option value="error">Только ошибки</option><option value="ok">Успешные</option></select>
+          <select id="errorLog" aria-label="Причина ошибки"><option value="">Все причины</option></select>
+        </div>
+        <div id="logMessage" role="status"></div>
         <div class="scroll">
-          <table aria-label="Последние запросы">
-            <thead><tr><th>Время</th><th>Тип</th><th>Модель</th><th>Уровень</th><th>Токены</th><th>Длительность</th><th>Результат</th></tr></thead>
+          <table aria-label="Журнал запросов">
+            <thead><tr><th>Время</th><th>Тип</th><th>Модель</th><th>Уровень</th><th>Токены</th><th>Длительность</th><th>Результат</th><th>ID</th></tr></thead>
             <tbody id="history"></tbody>
           </table>
           <p id="empty"></p>
         </div>
-        <small>До 30 записей в памяти процесса. Тексты запросов и ответов в журнал не попадают.</small>
+        <div class="row">
+          <small>7 дней · до 100 МБ · фильтр даты по UTC</small>
+          <div class="row"><button id="prevLog" disabled>Назад</button><span id="pageLog"></span><button id="nextLog" disabled>Далее</button></div>
+        </div>
       </section>
+      <dialog id="detail" class="panel" aria-labelledby="detailTitle">
+        <div class="row"><h2 id="detailTitle">Запрос</h2><button id="closeLog">Закрыть</button></div>
+        <code id="fullId"></code>
+        <p id="outcome"></p>
+        <div id="steps"></div>
+        <details><summary>Технические данные</summary><pre id="technical"></pre></details>
+        <div class="row"><h3>Входящий JSON</h3><button id="copyRequest" class="plain">Копировать</button></div>
+        <pre id="requestJson"></pre>
+        <div class="row"><h3>Ответ</h3><button id="copyResponse" class="plain">Копировать</button></div>
+        <pre id="responseJson"></pre>
+        <button id="replay" class="primary">Повторить запрос</button>
+        <small id="detailNote" role="status"></small>
+      </dialog>
     </div>
   </main>
 </body>

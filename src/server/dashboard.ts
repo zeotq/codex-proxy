@@ -9,6 +9,8 @@ import { EFFORTS, isEffort, type Effort } from "../adapter/reasoning.js";
 import type { TurnResult } from "../subprocess/manager.js";
 import { CONFIG } from "./config.js";
 import { createCatalog, type ModelEntry, type ModelSource } from "./models.js";
+import { Journal, type RecordMeta, type Level } from "./journal.js";
+import { Observation, observe } from "./diagnostics.js";
 import { VERSION } from "./version.js";
 
 export function loopbackHost(host: string) {
@@ -41,7 +43,7 @@ export function mountDashboard(app: Express) {
     next();
   };
   app.use("/admin", local);
-  for (const [route, name] of Object.entries({ "/": "index.html", "/ui.css": "ui.css", "/ui.js": "ui.js" })) {
+  for (const [route, name] of Object.entries({ "/": "index.html", "/ui.css": "ui.css", "/ui.js": "ui.js", "/logs.js": "logs.js" })) {
     const file = fileURLToPath(new URL("../../ui/" + name, import.meta.url));
     app.get(route, local, (_req, res) => res.sendFile(file));
   }
@@ -59,22 +61,13 @@ function isSettings(value: unknown): value is Settings {
     && (value.effort === null || isEffort(value.effort));
 }
 
-interface Entry {
-  at: number;
-  endpoint: "chat" | "responses" | "test";
-  model: string | null;
-  effort: Effort | null;
-  durationMs: number;
-  error: string | null;
-  tokens: number;
-}
-
 export class Dashboard {
   private settings: Settings = { model: CONFIG.defaultModel, effort: CONFIG.defaultEffort ?? null };
   private models: ModelEntry[] = AVAILABLE_MODELS.map(id => ({ id }));
   private source?: ModelSource;
   private codex?: { at: number; ok: boolean; via: "catalog" | "turn" };
-  private recent: Entry[] = [];
+  readonly journal: Journal;
+  private recent: RecordMeta[] = [];
   private totals = { requests: 0, errors: 0, input: 0, output: 0, tokens: 0, estimated: 0 };
   private loadFailed = false;
 
@@ -84,7 +77,8 @@ export class Dashboard {
     this.codex = { at: Date.now(), ok: source === "codex", via: "catalog" };
   });
 
-  constructor(private readonly file = join(homedir(), ".codex-proxy", "settings.json")) {
+  constructor(private readonly file = join(homedir(), ".codex-proxy", "settings.json"), level: Level = "FULL") {
+    this.journal = new Journal(dirname(file), level);
     try {
       const saved = JSON.parse(readFileSync(file, "utf8"));
       if (!isSettings(saved)) throw new Error("Invalid settings");
@@ -102,7 +96,7 @@ export class Dashboard {
     return {
       version: VERSION, uptime: Math.floor(process.uptime()), settings: this.settings,
       efforts: EFFORTS, loadFailed: this.loadFailed, source: this.source, codex: this.codex,
-      totals: this.totals, recent: this.recent,
+      totals: this.totals, recent: this.recent, journal: this.journal.snapshot(),
     };
   }
 
@@ -129,20 +123,13 @@ export class Dashboard {
     return settings;
   }
 
-  // Register before JSON parsing. The close event covers validation failures,
-  // client aborts and SSE errors after HTTP 200 without counting any twice.
-  track(res: Response, endpoint: Entry["endpoint"]) {
-    const entry: Entry = {
-      at: Date.now(), endpoint, model: null, effort: null, durationMs: 0, error: null, tokens: 0,
-    };
-    res.locals.entry = entry;
-    res.once("close", () => {
-      entry.durationMs = Date.now() - entry.at;
-      if (!res.writableFinished) entry.error = "client_closed";
-      else if (res.statusCode >= 400) entry.error ??= "HTTP " + res.statusCode;
+  clearRecent() { this.recent = []; }
+
+  track(res: Response, endpoint: RecordMeta["endpoint"]) {
+    new Observation(this.journal, res, endpoint, entry => {
       this.totals.requests++;
       if (entry.error) this.totals.errors++;
-      if (entry.model && entry.error !== "client_closed" && !entry.error?.startsWith("HTTP ")) {
+      if (entry.model && !["client_closed", "connection_reset", "response_write_failed"].includes(entry.error ?? "") && !entry.error?.startsWith("HTTP ")) {
         this.codex = { at: Date.now(), ok: !entry.error, via: "turn" };
       }
       this.recent.unshift(entry);
@@ -151,21 +138,25 @@ export class Dashboard {
   }
 
   identify(res: Response, model: string, effort?: Effort) {
-    const entry: Entry = res.locals.entry;
+    const entry = observe(res).record;
     // Never retain an arbitrary client string masquerading as a model ID.
     entry.model = model === this.settings.model || this.models.some(m => m.id === model)
       || AVAILABLE_MODELS.some(id => id === model) ? model : "other";
     entry.effort = effort ?? null;
+    const body = res.req.body;
+    entry.stream = !!body?.stream;
+    if (typeof body?.temperature === "number") entry.temperature = body.temperature;
+    const max = body?.max_tokens ?? body?.max_output_tokens ?? body?.max_completion_tokens;
+    if (typeof max === "number") entry.maxTokens = max;
+    observe(res).mark("validated");
   }
 
   usage(res: Response, result: TurnResult) {
-    const entry: Entry = res.locals.entry;
-    if (result.finishReason === "error") entry.error = "codex_app_server_error";
+    observe(res).result(result);
     if (!result.usage) return;
-    entry.tokens = result.usage.totalTokens;
     this.totals.input += result.usage.inputTokens;
     this.totals.output += result.usage.outputTokens;
-    this.totals.tokens += entry.tokens;
+    this.totals.tokens += result.usage.totalTokens;
     if (result.usageEstimated) this.totals.estimated++;
   }
 }
