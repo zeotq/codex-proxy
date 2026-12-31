@@ -3,6 +3,7 @@
 # Resolves nvm Node path and user home directory automatically.
 # Safe: does not handle Codex OAuth tokens or secrets.
 set -euo pipefail
+source "$(dirname "$0")/proxy-curl.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -82,7 +83,7 @@ echo "weekly pricing refresh loaded (Mondays 07:00 local time)"
 
 # Quick liveness check
 sleep 1
-if curl -fsS "http://127.0.0.1:3466/health" >/dev/null 2>&1; then
+if proxy_curl -fsS "http://127.0.0.1:3466/health" >/dev/null 2>&1; then
   echo "health check: ok"
 else
   echo "health check: proxy not responding yet (may still be starting)"

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ObservedWorker } from "./observed-worker.js";
 import { CodexSubprocess, type CodexSubprocessOptions } from "./manager.js";
 import { CONFIG } from "../server/config.js";
 import { recordPoolEvent, setPoolSize } from "../server/metrics.js";
@@ -129,7 +130,7 @@ export class CodexWorkerPool<T extends PoolWorker = CodexSubprocess> {
         traceError("pool.prewarm.error", err, { key, optionSet });
         recordPoolEvent("prewarm_error");
         if (CONFIG.debug) {
-          console.error("[codex-proxy] pool prewarm failed:", err instanceof Error ? err.message : err);
+          console.error("[codex-proxy] pool prewarm failed");
         }
       });
     }
@@ -215,7 +216,7 @@ export function buildPoolKey(options: CodexSubprocessOptions): string {
   const overrides = options.configOverrides
     ? Object.entries(options.configOverrides).sort(([a], [b]) => a.localeCompare(b))
     : [];
-  const fingerprint = stableHash(JSON.stringify({ instructions, overrides }));
+  const fingerprint = stableHash(JSON.stringify({ instructions, overrides, effort: options.effort }));
   return `${options.model}|cwd:${stableHash(cwd)}|inst:${fingerprint}`;
 }
 
@@ -226,13 +227,16 @@ function stableHash(value: string): string {
 export const GLOBAL_CODEX_POOL = new CodexWorkerPool<CodexSubprocess>({
   max: CONFIG.poolMax,
   ttlMs: CONFIG.poolTtlMs,
-  createWorker: () => new CodexSubprocess(),
+  createWorker: () => new ObservedWorker(),
 });
 
-export function prewarmGlobalPool(): void {
+export function prewarmGlobalPool(defaults: Pick<CodexSubprocessOptions, "model" | "effort"> = {
+  model: CONFIG.defaultModel, effort: CONFIG.defaultEffort,
+}): void {
   if (!CONFIG.initPool || CONFIG.runtime !== "pool") return;
-  GLOBAL_CODEX_POOL.prewarm(CONFIG.prewarmModels.map((model) => ({
-    model,
+  const models = process.env.CODEX_PROXY_PREWARM_MODELS ? CONFIG.prewarmModels : [defaults.model];
+  GLOBAL_CODEX_POOL.prewarm(models.map((model) => ({
+    model, effort: defaults.effort,
     timeoutMs: CONFIG.defaultTimeoutMs,
     initTimeoutMs: CONFIG.initTimeoutMs,
     turnStartTimeoutMs: CONFIG.turnStartTimeoutMs,

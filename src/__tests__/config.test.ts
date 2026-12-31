@@ -12,7 +12,7 @@ test("parseConfig applies safe defaults", () => {
   assert.equal(cfg.allowRuntimeOverride, false);
   assert.equal(cfg.poolMax, 32);
   assert.equal(cfg.poolTtlMs, 600_000);
-  assert.deepEqual(cfg.prewarmModels, ["gpt-5.5", "gpt-5.4-mini"]);
+  assert.deepEqual(cfg.prewarmModels, ["gpt-6.2-sol"]);
   assert.equal(cfg.initPool, true);
   assert.equal(cfg.fallbackOnPoolFailure, true);
   assert.equal(cfg.keepaliveMs, 10_000);

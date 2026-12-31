@@ -82,7 +82,8 @@ sudo launchctl print system/fr.chaouachi.tradingagents.codex-proxy
 Check liveness:
 
 ```bash
-curl -s http://127.0.0.1:3466/health
+source scripts/proxy-curl.sh
+proxy_curl -s http://127.0.0.1:3466/health
 ```
 
 Unload:

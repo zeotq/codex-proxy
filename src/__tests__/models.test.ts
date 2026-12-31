@@ -10,7 +10,7 @@ test("model list includes current Codex models", () => {
 });
 
 test("resolveModel falls back to default", () => {
-  assert.equal(resolveModel(null), process.env.CODEX_PROXY_DEFAULT_MODEL || "gpt-5.5");
+  assert.equal(resolveModel(null), process.env.CODEX_PROXY_DEFAULT_MODEL || "gpt-6.2-sol");
   assert.equal(resolveModel("gpt-5.4"), "gpt-5.4");
 });
 

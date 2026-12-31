@@ -5,7 +5,7 @@
  * chat completion responses, chunks, and Responses API objects.
  */
 
-import { v4 as uuid } from "uuid";
+import { randomUUID as uuid } from "node:crypto";
 import type {
   ChatCompletionResponse,
   ChatCompletionChunk,

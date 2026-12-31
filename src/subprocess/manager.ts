@@ -13,11 +13,14 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { writeFileSync, unlinkSync } from "node:fs";
+import { mkdtempSync, rmdirSync, writeFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { v4 as uuid } from "uuid";
+import { randomUUID as uuid } from "node:crypto";
 import { appendAssistantText, extractDeltaText } from "../adapter/codex-to-openai.js";
+import { isolatedThread, verifyIsolation, workerEnv } from "./isolation.js";
+import type { ModelPage } from "../server/models.js";
+import type { Effort } from "../adapter/reasoning.js";
 import { CONFIG } from "../server/config.js";
 import type { UserInput, UserImageInput } from "../types/codex.js";
 import { CodexProxyError } from "../server/errors.js";
@@ -45,6 +48,7 @@ import type {
 export interface CodexSubprocessOptions {
   /** Codex model id, e.g. "gpt-5.5" */
   model: string;
+  effort?: Effort;
   /** Working directory for the Codex agent */
   cwd?: string;
   /** Timeout in ms for the entire turn (default 120_000) */
@@ -79,6 +83,7 @@ export type NotificationCallback = (method: string, params: unknown) => void;
 export class CodexSubprocess {
   private proc: ChildProcess | null = null;
   private buffer = "";
+  private workdir?: string;
   private requestId = 0;
   private pendingResolvers = new Map<
     RequestId,
@@ -97,27 +102,43 @@ export class CodexSubprocess {
    */
   async start(options: CodexSubprocessOptions): Promise<InitializeResponse> {
     trace("subprocess.start.enter", { instanceId: this.instanceId, options });
+    await verifyIsolation();
     const args = ["app-server", "--listen", "stdio://"];
+    if (CONFIG.textOnly) {
+      for (const setting of ["features.hooks=false", "features.plugins=false", "features.apps=false", "features.shell_tool=false", "web_search=\"disabled\"", "mcp_servers={}"]) {
+        args.push("-c", setting);
+      }
+      this.workdir = mkdtempSync(join(tmpdir(), "codex-proxy-worker-"));
+    }
 
     // Apply config overrides
-    if (options.configOverrides) {
+    if (!CONFIG.textOnly && options.configOverrides) {
       for (const [key, value] of Object.entries(options.configOverrides)) {
         args.push("-c", `${key}=${value}`);
       }
     }
 
     const codexBin = CONFIG.codexBin;
-    trace("subprocess.start.spawn", { instanceId: this.instanceId, codexBin, args, cwd: options.cwd || process.cwd() });
+    trace("subprocess.start.spawn", { instanceId: this.instanceId, codexBin, args, cwd: this.workdir || options.cwd || process.cwd() });
 
     this.proc = spawn(codexBin, args, {
-      cwd: options.cwd || process.cwd(),
+      cwd: this.workdir || options.cwd || process.cwd(),
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env },
+      env: workerEnv(),
+      windowsHide: true,
     });
 
-    this.proc.stdout!.on("data", (chunk: Buffer) => {
-      trace("subprocess.stdout.data", { instanceId: this.instanceId, bytes: chunk.length, text: chunk.toString("utf-8") });
-      this.buffer += chunk.toString("utf-8");
+    this.proc.once("close", () => {
+      if (this.workdir) {
+        try { rmdirSync(this.workdir); } catch { /* Leave non-empty directories untouched. */ }
+      }
+    });
+    this.proc.stdin?.on("error", () => this.kill());
+    // A multibyte character in an NPC reply can straddle two pipe reads.
+    this.proc.stdout!.setEncoding("utf8");
+    this.proc.stdout!.on("data", (chunk: string) => {
+      trace("subprocess.stdout.data", { bytes: Buffer.byteLength(chunk) });
+      this.buffer += chunk;
       this.drainBuffer();
     });
 
@@ -126,9 +147,6 @@ export class CodexSubprocess {
       trace("subprocess.stderr.data", { instanceId: this.instanceId, bytes: chunk.length, text });
       // Keep a bounded diagnostic tail. Never emit it unless debug is enabled.
       this.stderrText = (this.stderrText + text).slice(-CONFIG.stderrMaxBytes);
-      if (CONFIG.debug) {
-        process.stderr.write(`[codex-proxy:stderr] ${text}`);
-      }
     });
 
     this.proc.on("exit", (code, signal) => {
@@ -168,7 +186,7 @@ export class CodexSubprocess {
         version: VERSION,
       },
       capabilities: {
-        experimentalApi: false,
+        experimentalApi: CONFIG.textOnly,
       },
     }, options.initTimeoutMs || CONFIG.initTimeoutMs);
 
@@ -179,6 +197,10 @@ export class CodexSubprocess {
     return initResult;
   }
 
+  listModels(cursor?: string): Promise<ModelPage> {
+    return this.sendRequest<ModelPage>("model/list", { cursor, limit: 100, includeHidden: false }, CONFIG.initTimeoutMs);
+  }
+
   /** Start a Codex thread on this app-server worker. */
   async startThread(options: CodexSubprocessOptions, ephemeral = true): Promise<string> {
     trace("subprocess.start_thread.enter", { instanceId: this.instanceId, options, ephemeral, dead: this.dead });
@@ -186,13 +208,14 @@ export class CodexSubprocess {
 
     const threadResp = await this.sendRequest<ThreadStartResponse>("thread/start", {
       model: options.model,
-      cwd: options.cwd || process.cwd(),
+      cwd: this.workdir || options.cwd || process.cwd(),
       approvalPolicy: CONFIG.codexApprovalPolicy,
       sandbox: CONFIG.codexSandbox,
       ephemeral,
       baseInstructions: options.instructions || null,
       experimentalRawEvents: false,
       persistExtendedHistory: false,
+      ...(CONFIG.textOnly ? isolatedThread(options.instructions) : {}),
     }, options.initTimeoutMs || CONFIG.initTimeoutMs);
 
     trace("subprocess.start_thread.result", { instanceId: this.instanceId, threadResp });
@@ -319,7 +342,7 @@ export class CodexSubprocess {
     const input: unknown[] = [
       { type: "text", text: userText, text_elements: [] },
     ];
-    if (imageUrls && imageUrls.length > 0) {
+    if (!CONFIG.textOnly && imageUrls && imageUrls.length > 0) {
       for (const url of imageUrls) {
         if (url.startsWith("data:")) {
           try {
@@ -341,6 +364,7 @@ export class CodexSubprocess {
         threadId,
         input,
         model: options.model,
+        effort: options.effort,
       }, options.turnStartTimeoutMs || CONFIG.turnStartTimeoutMs);
       trace("subprocess.turn_start.result", { instanceId: this.instanceId, threadId, turnStartResult });
     } catch (err) {
@@ -391,13 +415,10 @@ export class CodexSubprocess {
   }
 
   /**
-   * Auto-approve any server requests (command execution, file change,
-   * permissions, etc.) from the app-server. This is needed because
-   * the proxy operates headlessly.
+   * Reject unexpected permission requests in headless mode.
    */
   private handleServerRequest(msg: ServerApprovalRequest): void {
     trace("subprocess.server_request", { instanceId: this.instanceId, msg });
-    // For safety, we auto-approve with the most conservative response.
     // In read-only sandbox mode with approval=never, most requests
     // should not arrive. If they do, deny them.
     const response = {
@@ -472,9 +493,7 @@ export class CodexSubprocess {
       try {
         msg = JSON.parse(line);
       } catch {
-        if (CONFIG.debug) {
-          console.error("[codex-proxy] unparseable line:", line.slice(0, 200));
-        }
+        trace("jsonrpc.invalid_line");
         continue;
       }
 

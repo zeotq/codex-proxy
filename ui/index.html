@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Codex Proxy · Локальная панель</title>
+  <link rel="stylesheet" href="/ui.css">
+  <script type="module" src="/ui.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap row">
+      <div class="brand">
+        <svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="currentColor"/>
+          <path d="m8 10 6 6-6 6m8 0h8" stroke="#101518" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        Codex Proxy <span id="version"></span>
+      </div>
+      <button id="logout" class="plain" hidden>Выйти</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <form id="login" class="panel" autocomplete="off" hidden>
+      <h1>Локальная панель</h1>
+      <p>Введите ключ прокси из файла <code>~/.codex-proxy/api-key</code> или переменной <code>CODEX_PROXY_API_KEY</code>.</p>
+      <label for="key">Ключ API</label>
+      <input id="key" type="password" required autocomplete="off" spellcheck="false" placeholder="Без префикса Bearer">
+      <label class="filter"><input type="checkbox" id="remember" checked> Запомнить ключ в этом браузере</label>
+      <button id="enter" class="primary">Подключиться</button>
+      <div id="loginMessage" role="status">На общем компьютере снимите галочку. Кнопка «Выйти» удалит сохранённый ключ.</div>
+    </form>
+    <noscript>Для работы панели включите JavaScript.</noscript>
+    <div id="dashboard" hidden>
+      <div class="row heading">
+        <h1>Обзор</h1>
+        <span id="updated" class="small"></span>
+      </div>
+      <div class="panel stats">
+        <div><span>Запросы</span><strong id="requests">0</strong><small>С момента запуска</small></div>
+        <div><span>Ошибки</span><strong id="errors">0</strong><small id="rate"></small></div>
+        <div><span>Всего токенов</span><strong id="tokens">0</strong><small id="estimated"></small></div>
+        <div><span>Вход / выход</span><strong id="split">0 / 0</strong><small>Токены</small></div>
+      </div>
+      <div class="columns">
+        <section class="panel">
+          <h2>Подключение</h2>
+          <dl>
+            <div><dt>Прокси</dt><dd id="proxy" class="state"></dd></div>
+            <div><dt>Codex</dt><dd><span id="codex" class="state"></span><small id="checked"></small></dd></div>
+            <div><dt>Время работы</dt><dd id="uptime"></dd></div>
+            <div><dt>Адрес API</dt><dd><code id="address"></code> <button class="plain" id="copy" aria-label="Скопировать адрес API">Копировать</button></dd></div>
+            <div><dt>По умолчанию</dt><dd><code id="current"></code><small id="currentEffort"></small></dd></div>
+          </dl>
+        </section>
+        <section class="panel">
+          <div class="row">
+            <h2>Настройки модели</h2>
+            <button id="refresh" class="plain">Обновить список</button>
+          </div>
+          <div class="fields">
+            <div><label for="model">Модель</label><select id="model"></select></div>
+            <div><label for="effort">Уровень рассуждения</label><select id="effort"></select></div>
+          </div>
+          <small id="source"></small>
+          <small id="warning" class="warn"></small>
+          <div class="actions">
+            <button class="primary" id="save" disabled>Сохранить</button>
+            <button id="test" disabled>Проверить модель</button>
+          </div>
+          <small>Проверка отправит один короткий запрос с выбранными параметрами и потратит часть лимита Codex.</small>
+          <div id="message" role="status"></div>
+        </section>
+      </div>
+      <section class="panel journal">
+        <div class="row">
+          <h2>Диагностика</h2>
+          <label class="inline">Запись на диск
+            <select id="level">
+              <option value="OFF">OFF · Выключена</option>
+              <option value="BASIC">BASIC · Метаданные</option>
+              <option value="ERRORS">ERRORS · Тексты ошибок</option>
+              <option value="FULL">FULL · Запросы и ответы</option>
+              <option value="DEBUG">DEBUG · События Codex</option>
+            </select>
+          </label>
+        </div>
+        <small id="privacy"></small>
+        <div id="storageWarning" class="warn" role="status"></div>
+        <div id="performance"></div>
+        <small id="breakdown"></small>
+        <div id="active"></div>
+        <div id="memory"></div>
+      </section>
+      <section class="panel history">
+        <div class="row">
+          <h2>Журнал запросов</h2>
+          <div class="row">
+            <button id="exportLog">Экспорт JSONL</button>
+            <button id="clearLog" class="error">Очистить</button>
+          </div>
+        </div>
+        <div class="filters">
+          <input type="search" id="searchLog" placeholder="Текст или ID" aria-label="Поиск по журналу" maxlength="256">
+          <input id="modelLog" list="knownModels" placeholder="Модель" aria-label="Модель в журнале">
+          <datalist id="knownModels"></datalist>
+          <input type="date" id="dateLog" title="Дата файла по UTC" aria-label="Дата по UTC">
+          <select id="typeLog" aria-label="Тип запроса"><option value="">Все типы</option><option value="chat">Чат</option><option value="responses">Responses</option><option value="test">Проверка</option></select>
+          <select id="statusLog" aria-label="Результат"><option value="">Все результаты</option><option value="error">Только ошибки</option><option value="ok">Успешные</option></select>
+          <select id="errorLog" aria-label="Причина ошибки"><option value="">Все причины</option></select>
+        </div>
+        <div id="logMessage" role="status"></div>
+        <div class="scroll">
+          <table aria-label="Журнал запросов">
+            <thead><tr><th>Время</th><th>Тип</th><th>Модель</th><th>Уровень</th><th>Токены</th><th>Длительность</th><th>Результат</th><th>ID</th></tr></thead>
+            <tbody id="history"></tbody>
+          </table>
+          <p id="empty"></p>
+        </div>
+        <div class="row">
+          <small>7 дней · до 100 МБ · фильтр даты по UTC</small>
+          <div class="row"><button id="prevLog" disabled>Назад</button><span id="pageLog"></span><button id="nextLog" disabled>Далее</button></div>
+        </div>
+      </section>
+      <dialog id="detail" class="panel" aria-labelledby="detailTitle">
+        <div class="row"><h2 id="detailTitle">Запрос</h2><button id="closeLog">Закрыть</button></div>
+        <code id="fullId"></code>
+        <p id="outcome"></p>
+        <div id="steps"></div>
+        <details><summary>Технические данные</summary><pre id="technical"></pre></details>
+        <div class="row"><h3>Входящий JSON</h3><button id="copyRequest" class="plain">Копировать</button></div>
+        <pre id="requestJson"></pre>
+        <div class="row"><h3>Ответ</h3><button id="copyResponse" class="plain">Копировать</button></div>
+        <pre id="responseJson"></pre>
+        <button id="replay" class="primary">Повторить запрос</button>
+        <small id="detailNote" role="status"></small>
+      </dialog>
+    </div>
+  </main>
+</body>
+</html>
